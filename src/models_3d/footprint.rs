@@ -251,8 +251,9 @@ fn count_steps(_: usize) {}
 #[cfg(test)]
 use tests::count_steps;
 
-/// The columns of a building: those its walls run through and those they enclose.
+/// The columns of a building: those its walls run through, ring by ring, and those they enclose.
 struct Standing {
+    rings: Vec<Vec<(i32, i32)>>,
     walls: HashSet<(i32, i32)>,
     area: Area,
 }
@@ -262,15 +263,19 @@ impl Standing {
     fn of(element: &ProcessedElement) -> Option<Self> {
         let (outers, inners) = rings_of(element)?;
         let area = Area::of(&outers, &inners)?;
-        let mut walls = HashSet::new();
-        for ring in outers.iter().chain(&inners) {
-            for (a, b) in ring.iter().zip(ring.iter().cycle().skip(1)) {
-                let [a, b] = [a, b].map(|p| (p[0] as i32, p[1] as i32));
-                let line = crate::bresenham::bresenham_line(a.0, 0, a.1, b.0, 0, b.1);
-                walls.extend(line.into_iter().map(|(x, _, z)| (x, z)));
-            }
-        }
-        Some(Self { walls, area })
+        let line = |(a, b): (&[f64; 2], &[f64; 2])| {
+            let [a, b] = [a, b].map(|p| (p[0] as i32, p[1] as i32));
+            let mut line = crate::bresenham::bresenham_line(a.0, 0, a.1, b.0, 0, b.1);
+            line.pop();
+            line.into_iter().map(|(x, _, z)| (x, z))
+        };
+        let columns = |ring: &Ring| {
+            let corners = ring.iter().zip(ring.iter().cycle().skip(1));
+            corners.flat_map(line).collect()
+        };
+        let rings: Vec<Vec<(i32, i32)>> = outers.iter().chain(&inners).map(columns).collect();
+        let walls = rings.iter().flatten().copied().collect();
+        Some(Self { rings, walls, area })
     }
 
     fn holds(&self, (x, z): (i32, i32)) -> bool {
@@ -278,26 +283,90 @@ impl Standing {
     }
 }
 
-/// The columns of `drawn` in which `element` keeps its walls, and a room column where only it lies
-/// between such a wall and a room not drawn over; none where most of it is drawn over.
+/// Most columns missing in a kept wall that are filled in again.
+const WALL_GAP: usize = 7;
+/// Fewest columns of a wall that stay where it is broken off.
+const WALL_RUN: usize = 3;
+
+/// Closes the short gaps in a stretch of wall not `off` its rooms and drops the stubs left over.
+fn mend(kept: &mut [bool], off: impl Fn(usize) -> bool) {
+    let stand: Vec<usize> = (0..kept.len()).filter(|&i| kept[i]).collect();
+    for pair in stand.windows(2) {
+        let gap = pair[0] + 1..pair[1];
+        if gap.len() <= WALL_GAP && !gap.clone().any(&off) {
+            kept[gap].fill(true);
+        }
+    }
+    let fewest = WALL_RUN.min(kept.len());
+    for run in kept.chunk_by_mut(|a, b| a == b) {
+        if run.len() < fewest {
+            run.fill(false);
+        }
+    }
+}
+
+/// The `drawn` columns in `bounds` where `element` closes a room not `cleared`, at most `deep` behind.
 pub(crate) fn walls_among(
     element: &ProcessedElement,
     bounds: Bbox,
     drawn: impl Fn((i32, i32)) -> bool,
+    cleared: impl Fn((i32, i32)) -> bool,
+    deep: i32,
 ) -> Vec<(i32, i32)> {
     let Some(own) = Standing::of(element) else {
         return Vec::new();
     };
-    // All its columns: its area ends in the middle of those its walls run through.
-    let columns = own.area.size + own.walls.len() as f64 / 2.0 + 1.0;
-    let wall = |c: (i32, i32)| own.walls.contains(&c);
-    let shut = |(x, z): (i32, i32)| {
-        [(1, 0), (-1, 0), (0, 1), (0, -1)].iter().any(|(dx, dz)| {
-            let (before, behind) = ((x - dx, z - dz), (x + dx, z + dz));
-            let kept = wall(before) && drawn(before);
-            kept && !drawn(behind) && !wall(behind) && own.holds(behind)
+    const SIDES: [(i32, i32); 4] = [(1, 0), (-1, 0), (0, 1), (0, -1)];
+    let left = |c: (i32, i32)| own.holds(c) && !cleared(c);
+    let room = |c: (i32, i32)| own.holds(c) && !own.walls.contains(&c);
+    let gone = |c: (i32, i32)| room(c) && drawn(c);
+    // Room columns where only they lie between one of `walls` and a room left stay shut.
+    let shut = |c: (i32, i32), walls: &HashSet<(i32, i32)>| {
+        let between = |(dx, dz): &(i32, i32)| {
+            let at = |i: i32| (c.0 + dx * i, c.1 + dz * i);
+            let rooms = |way: i32| (1..=deep).take_while(|i| gone(at(way * i))).count() as i32;
+            let (before, behind) = (rooms(-1) + 1, rooms(1) + 1);
+            let (wall, next) = (at(-before), at(behind));
+            let near = before + behind <= deep + 1;
+            near && walls.contains(&wall) && drawn(wall) && left(next) && room(next)
+        };
+        gone(c) && SIDES.iter().any(between)
+    };
+    // Across a corner too: the corner of a wall has its room only there.
+    let closes = |&(x, z): &(i32, i32)| {
+        let mut round = (-1..=1).flat_map(|dx| (-1..=1).map(move |dz| (x + dx, z + dz)));
+        round.any(|c| left(c) || shut(c, &own.walls))
+    };
+    // Off its rooms where those straight behind it are cleared, up to the next wall if that is near.
+    let far = deep + 3;
+    let off = |&(x, z): &(i32, i32)| {
+        SIDES.iter().any(|(dx, dz)| {
+            let at = |i: i32| (x + dx * i, z + dz * i);
+            let cleared = |i: &i32| room(at(*i)) && !left(at(*i));
+            let rooms = (1..=far).take_while(cleared).count() as i32;
+            let end = at(rooms + 1);
+            rooms == far || rooms > 0 && own.walls.contains(&end) && !left(end)
         })
     };
+    let mut walls = HashSet::new();
+    for ring in &own.rings {
+        // From a column beside the drawing, or in a ring drawn over whole one likely to go.
+        let beside = ring.iter().position(|&c| !drawn(c));
+        let goes = |&i: &usize| (closes(&ring[i]), !off(&ring[i]), ring[i]);
+        let from = beside.or_else(|| (0..ring.len()).min_by_key(goes));
+        let from = from.unwrap_or(0);
+        let round = [&ring[from..], &ring[..from]].concat();
+        for stretch in round.chunk_by(|&a, &b| drawn(a) == drawn(b)) {
+            if drawn(stretch[0]) {
+                let mut kept: Vec<bool> = stretch.iter().map(closes).collect();
+                mend(&mut kept, |i| off(&stretch[i]));
+                let kept = stretch.iter().zip(kept).filter(|(_, kept)| *kept);
+                walls.extend(kept.map(|(c, _)| *c));
+            }
+        }
+    }
+    // All its columns: its area ends in the middle of those its walls run through.
+    let columns = own.area.size + own.walls.len() as f64 / 2.0 + 1.0;
     let mut hits = 0;
     let mut kept = Vec::new();
     for z in bounds.min_z..=bounds.max_z {
@@ -308,7 +377,7 @@ pub(crate) fn walls_among(
                 if 2.0 * f64::from(hits) >= columns {
                     return Vec::new();
                 }
-                if wall(c) || shut(c) {
+                if walls.contains(&c) || shut(c, &walls) {
                     kept.push(c);
                 }
             }
@@ -537,55 +606,216 @@ pub(crate) mod tests {
         ]
     }
 
-    #[test]
-    fn a_neighbour_keeps_its_wall_columns_alone_among_those_drawn() {
-        let drawn: HashSet<(i32, i32)> = (0..=20)
+    /// A drawing of 21 by 21 columns from the origin.
+    fn drawn_square() -> HashSet<(i32, i32)> {
+        (0..=20)
             .flat_map(|x| (0..=20).map(move |z| (x, z)))
-            .collect();
+            .collect()
+    }
+
+    /// The columns `drawn` leaves an element with these corners, in their order.
+    fn kept_of(
+        corners: &[(i32, i32)],
+        tagged: &[(&str, &str)],
+        drawn: &HashSet<(i32, i32)>,
+    ) -> Vec<(i32, i32)> {
+        let mut kept = among(&ring(1, corners, tagged), drawn, drawn, 1);
+        kept.sort_unstable();
+        kept
+    }
+
+    /// `walls_among` for sets of columns.
+    fn among(
+        element: &ProcessedElement,
+        drawn: &HashSet<(i32, i32)>,
+        cleared: &HashSet<(i32, i32)>,
+        deep: i32,
+    ) -> Vec<(i32, i32)> {
+        let (xs, zs) = (drawn.iter().map(|c| c.0), drawn.iter().map(|c| c.1));
         let bounds = Bbox {
-            min_x: 0,
-            min_z: 0,
-            max_x: 20,
-            max_z: 20,
+            min_x: xs.clone().min().unwrap(),
+            max_x: xs.max().unwrap(),
+            min_z: zs.clone().min().unwrap(),
+            max_z: zs.max().unwrap(),
         };
-        let kept = |x0: i32, x1: i32| {
-            let corners = [(x0, 2), (x1, 2), (x1, 18), (x0, 18)];
-            walls_among(&ring(1, &corners, HOUSE), bounds, |c| drawn.contains(&c))
-        };
-        // Wall on wall, then one the drawing reaches 5 blocks into: its floors go.
-        let shared: HashSet<_> = kept(20, 60).into_iter().collect();
-        assert_eq!(shared, (2..=18).map(|z| (20, z)).collect());
-        let reached = kept(15, 60);
-        assert_eq!(reached.len(), 17 + 5 + 5);
-        let wall = |c: &(i32, i32)| c.0 == 15 || c.1 == 2 || c.1 == 18;
-        assert!(reached.iter().all(wall));
+        let (drawn, cleared) = (|c| drawn.contains(&c), |c| cleared.contains(&c));
+        walls_among(element, bounds, drawn, cleared, deep)
+    }
+
+    fn corners(xs: (i32, i32), zs: (i32, i32)) -> [(i32, i32); 4] {
+        [(xs.0, zs.0), (xs.1, zs.0), (xs.1, zs.1), (xs.0, zs.1)]
+    }
+
+    #[test]
+    fn a_neighbour_keeps_its_wall_beside_its_rooms_left_standing() {
+        let drawn = drawn_square();
+        let kept = |x0: i32, x1: i32| kept_of(&corners((x0, x1), (2, 18)), HOUSE, &drawn);
+        assert_eq!(kept(20, 60), (2..=18).map(|z| (20, z)).collect::<Vec<_>>());
         // A column deep the room lies behind the wall and stays shut.
         assert_eq!(kept(19, 60).len(), 17 + 2 + 15);
-        // A wing two blocks deep in the drawing between its walls, entered five deep: walls alone.
-        let wing = [(15, 6), (60, 6), (60, 9), (15, 9)];
-        let kept_wing = walls_among(&ring(1, &wing, HOUSE), bounds, |c| drawn.contains(&c));
-        assert_eq!(kept_wing.len(), 4 + 5 + 5);
-        assert!(kept_wing.iter().all(|c| c.0 == 15 || c.1 == 6 || c.1 == 9));
-        // One three columns deep, and a small one touched on two sides.
+        // One three columns deep.
         assert_eq!(kept(20, 22).len(), 17);
-        let corner = [(20, 20), (24, 20), (24, 24), (20, 24)];
-        let mut both = drawn.clone();
-        both.extend((20..=24).map(|x| (x, 20)).chain((20..=24).map(|z| (20, z))));
-        assert_eq!(
-            walls_among(
-                &ring(1, &corner, HOUSE),
-                Bbox {
-                    max_x: 24,
-                    max_z: 24,
-                    ..bounds
-                },
-                |c| both.contains(&c)
-            )
-            .len(),
-            9
-        );
         assert!(kept(21, 60).is_empty(), "it does not touch");
         assert!(kept(4, 22).is_empty(), "it is drawn over");
+    }
+
+    // Closing it is the drawing's part: the app builds no wall where the neighbour had none.
+    #[test]
+    fn a_long_front_cut_three_columns_deep_is_left_open() {
+        let drawn = drawn_square();
+        for x0 in [17, 15, 10] {
+            assert!(kept_of(&corners((x0, 60), (2, 18)), HOUSE, &drawn).is_empty());
+        }
+        // The end of a wing four columns wide, two and three deep.
+        let wing = |x0: i32| kept_of(&corners((x0, 60), (6, 9)), HOUSE, &drawn).len();
+        assert_eq!((wing(19), wing(18)), (8, 0));
+        // Before a drawing under ten columns wide the front stays at three, not at four.
+        let narrow = |deep: i32| {
+            let across = (0..8).flat_map(|x| (-15..=deep).map(move |z| (x, z)));
+            kept_of(&corners((-40, 60), (0, 40)), HOUSE, &across.collect()).len()
+        };
+        assert_eq!((narrow(3), narrow(4)), (8, 0));
+    }
+
+    #[test]
+    fn a_neighbour_drawn_round_its_corner_keeps_the_corner() {
+        let mut drawn = drawn_square();
+        drawn.extend((20..=24).flat_map(|i| [(i, 20), (20, i)]));
+        let kept = kept_of(&corners((20, 24), (20, 24)), HOUSE, &drawn);
+        assert_eq!(kept.len(), 9);
+        assert!(kept.contains(&(20, 20)), "its room lies across it only");
+    }
+
+    // What an element is does not matter, only what its wall or parapet still closes.
+    #[test]
+    fn a_wall_or_parapet_does_not_run_on_through_a_drawing() {
+        const DECK: &[(&str, &str)] = &[("building:part", "yes"), ("man_made", "bridge")];
+        const RAILED: &[(&str, &str)] = &[("building", "bridge")];
+        let drawn = drawn_square();
+        for tagged in [DECK, RAILED, HOUSE] {
+            let kept = |xs, zs| kept_of(&corners(xs, zs), tagged, &drawn).len();
+            assert_eq!(kept((-40, 60), (6, 12)), 0, "through it");
+            assert_eq!(kept((-40, 12), (6, 12)), 0, "ending inside");
+            let aslant = [(-20, -26), (46, 40), (40, 46), (-26, -20)];
+            assert_eq!(kept_of(&aslant, tagged, &drawn), []);
+            // A narrow one through a thin drawing.
+            let thin: HashSet<(i32, i32)> =
+                (0..9).flat_map(|x| (0..=20).map(move |z| (x, z))).collect();
+            let narrow = corners((-40, 60), (6, 10));
+            assert_eq!(kept_of(&narrow, tagged, &thin), []);
+            // Beside the drawing, or reached one column deep along a side or at the end.
+            assert_eq!(kept((-40, 60), (20, 34)), 21);
+            assert_eq!(kept((-40, 60), (19, 34)), 2 * 21);
+            assert_eq!(kept((-40, 1), (6, 12)), 2 * 7);
+        }
+        // Mapped as a relation of two halves.
+        let half =
+            |id, points: &[(i32, i32)]| (ProcessedMemberRole::Outer, open_way(id, points, &[]));
+        let deck = |z0: i32, z1: i32| {
+            let halves = vec![
+                half(2, &[(-40, z0), (60, z0), (60, z1)]),
+                half(3, &[(60, z1), (-40, z1), (-40, z0)]),
+            ];
+            among(&relation(1, halves, DECK), &drawn, &drawn, 1).len()
+        };
+        assert_eq!((deck(6, 12), deck(20, 34)), (0, 21));
+    }
+
+    // Turned with the map, the columns of a wall come and go beside its rooms.
+    #[test]
+    fn a_turned_wall_is_seldom_left_in_pieces() {
+        // Walls in more than two pieces and in five or more, by the depth a room stays shut.
+        let mut broken = HashMap::new();
+        for degrees in 0..=45 {
+            let (sin, cos) = f64::from(degrees).to_radians().sin_cos();
+            let along = |x: i32, z: i32| {
+                let (x, z) = (f64::from(x) + 0.5, f64::from(z) + 0.5);
+                (x * cos + z * sin, z * cos - x * sin)
+            };
+            let drawn: HashSet<(i32, i32)> = (-50..=50)
+                .flat_map(|x| (-50..=50).map(move |z| (x, z)))
+                .filter(|&(x, z)| {
+                    let (u, v) = along(x, z);
+                    u.abs() <= 30.0 && (-30.0..=0.0).contains(&v)
+                })
+                .collect();
+            let cuts = (0..9)
+                .map(|half| (1, half))
+                .chain((0..13).map(|half| (3, half)));
+            for (shut, half) in cuts {
+                let deep = f64::from(half) / 2.0;
+                let turned = [(-20.0, -deep), (20.0, -deep), (20.0, 40.0), (-20.0, 40.0)]
+                    .map(|(u, v): (f64, f64)| (u * cos - v * sin, u * sin + v * cos))
+                    .map(|(x, z)| (x.round() as i32, z.round() as i32));
+                let kept = among(&ring(1, &turned, HOUSE), &drawn, &drawn, shut);
+                let kept: HashSet<_> = kept.into_iter().collect();
+                let [a, b, ..] = turned;
+                let front = crate::bresenham::bresenham_line(a.0, 0, a.1, b.0, 0, b.1);
+                let front: Vec<bool> = front
+                    .into_iter()
+                    .map(|(x, _, z)| (x, z))
+                    .filter(|c| drawn.contains(c))
+                    .map(|c| kept.contains(&c))
+                    .collect();
+                let pieces = front.chunk_by(|a, b| a == b).count();
+                let (some, fences) = broken.entry(shut).or_insert((0, 0));
+                *some += usize::from(pieces > 2);
+                *fences += usize::from(pieces >= 5);
+                if (degrees, shut, half) == (10, 1, 5) {
+                    let stay = front.iter().filter(|kept| **kept).count();
+                    assert!(pieces <= 2 && stay >= 36, "{stay} of {}", front.len());
+                }
+            }
+        }
+        let within = |shut, most: (usize, usize)| {
+            let (some, fences) = broken[&shut];
+            assert!(some <= most.0 && fences <= most.1, "{shut}: {broken:?}");
+        };
+        // Of 414 and of 598.
+        within(1, (12, 2));
+        within(3, (38, 13));
+    }
+
+    #[test]
+    fn a_courtyard_drawn_over_whole_keeps_the_same_walls_from_any_node() {
+        let drawn = drawn_square();
+        let court = [(2, 1), (19, 6), (18, 19), (1, 14)];
+        let kept = |from: usize| -> HashSet<(i32, i32)> {
+            let closed: Vec<(i32, i32)> = (from..=from + 4).map(|i| court[i % 4]).collect();
+            let outer = corners((-30, 60), (-30, 60));
+            let outer: Vec<_> = outer.iter().chain(&outer[..1]).copied().collect();
+            let rings = vec![
+                (ProcessedMemberRole::Outer, open_way(2, &outer, &[])),
+                (ProcessedMemberRole::Inner, open_way(3, &closed, &[])),
+            ];
+            let kept = among(&relation(1, rings, HOUSE), &drawn, &drawn, 1);
+            kept.into_iter().collect()
+        };
+        assert_eq!(kept(0).len(), 48);
+        assert!((1..4).all(|from| kept(from) == kept(0)));
+    }
+
+    // At two blocks a metre the room a metre deep behind a wall is two columns deep.
+    #[test]
+    fn a_room_behind_a_kept_wall_stays_shut_as_deep_as_the_scale_makes_it() {
+        let drawn = drawn_square();
+        let kept = |x0: i32, deep: i32| {
+            let house = ring(1, &corners((x0, 60), (2, 18)), HOUSE);
+            among(&house, &drawn, &drawn, deep).len()
+        };
+        assert_eq!((kept(19, 1), kept(18, 1)), (2 * 17, 0));
+        assert_eq!((kept(19, 2), kept(18, 2), kept(17, 2)), (2 * 17, 3 * 17, 0));
+        assert_eq!((kept(17, 3), kept(16, 3)), (4 * 17, 0));
+    }
+
+    #[test]
+    fn a_wall_goes_where_another_drawing_clears_the_room_behind_it() {
+        let house = ring(1, &corners((20, 60), (2, 18)), HOUSE);
+        let drawn = drawn_square();
+        let mut cleared = drawn.clone();
+        cleared.extend((21..=24).flat_map(|x| (0..=20).map(move |z| (x, z))));
+        assert_eq!(among(&house, &drawn, &drawn, 1).len(), 17);
+        assert!(among(&house, &drawn, &cleared, 1).is_empty());
     }
 
     #[test]

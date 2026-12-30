@@ -2361,40 +2361,54 @@ impl LandmarkPrescan {
             .collect()
     }
 
-    /// Per placement, a drawing's columns that also hold a wall of a building still `standing`.
+    /// Per placement, a drawing's columns in which a building still `standing` keeps its wall.
     pub fn neighbours_kept(
         &self,
         elements: &[ProcessedElement],
         args: &Args,
         standing: impl Fn(&(&'static str, u64)) -> bool,
     ) -> Vec<HashSet<(i32, i32)>> {
-        let kept_of = |p: &LandmarkPlacement| {
+        let laid_of = |p: &LandmarkPlacement| match p.landmark.model {
+            Source::Drawing { run, .. } => {
+                let laid = Laid::of(p, args);
+                Some((laid.bounds(run), laid, run))
+            }
+            _ => None,
+        };
+        let drawings: Vec<_> = self.placements.iter().map(laid_of).collect();
+        let cleared = |(x, z)| {
+            let mut all = drawings.iter().flatten();
+            all.any(|(bounds, laid, run)| bounds.contains(x, z) && laid.covers(run, x, z))
+        };
+        // A room about a metre deep, in the columns of this world.
+        let deep = args.scale.round().max(1.0) as i32;
+        let kept_of = |drawing: &Option<(Bbox, Laid, &RunDrawing)>| {
             let mut kept = HashSet::new();
-            let Source::Drawing { run, .. } = p.landmark.model else {
+            let Some((bounds, laid, run)) = drawing else {
                 return kept;
             };
             // Only probe the overlap with each neighbour. A large drawing at
             // 4x would otherwise need a hash table of millions of columns.
-            let laid = Laid::of(p, args);
-            let bounds = laid.bounds(run);
-            let drawn = |(x, z)| laid.covers(run, x, z);
+            let drawn = |(x, z)| bounds.contains(x, z) && laid.covers(run, x, z);
             for e in elements {
                 let tags = e.tags();
                 if !crate::models_3d::may_be_hidden(tags) {
                     continue;
                 }
-                let Some(overlap) = Bbox::of(e).and_then(|b| b.intersection(bounds)) else {
+                let Some(overlap) = Bbox::of(e).and_then(|b| b.intersection(*bounds)) else {
                     continue;
                 };
                 if standing(&(e.kind(), e.id()))
                     && !crate::element_processing::buildings::is_underground_building(tags)
                 {
-                    kept.extend(crate::models_3d::footprint::walls_among(e, overlap, drawn));
+                    kept.extend(crate::models_3d::footprint::walls_among(
+                        e, overlap, drawn, cleared, deep,
+                    ));
                 }
             }
             kept
         };
-        self.placements.iter().map(kept_of).collect()
+        drawings.iter().map(kept_of).collect()
     }
 
     /// Stamp `indices` (ascending), after ground generation so terrain Y is final.
@@ -3327,6 +3341,37 @@ fn footprint_bounds(
     (min_x, max_x, min_z, max_z)
 }
 
+/// Columns out from a drawing's door a neighbour's wall gives way in.
+const DOOR_WAY: i32 = 3;
+
+/// The floor before each door of `model` and the door's own row, by column.
+fn door_ways(model: &Model) -> HashMap<(i32, i32), Vec<(i32, i32)>> {
+    let block = |v: &(i16, i16, i16, u8)| model.palette[v.3 as usize].block;
+    let is_door = |v: &(i16, i16, i16, u8)| block(v).name().ends_with("_door");
+    let mut ways: HashMap<_, Vec<_>> = HashMap::new();
+    for (i, door) in model.voxels.iter().enumerate() {
+        let (x, row, z) = (i32::from(door.0), i32::from(door.1), i32::from(door.2));
+        let upper = i.checked_sub(1).map(|i| &model.voxels[i]);
+        let upper = upper.is_some_and(|v| (v.0, v.1 + 1, v.2) == (door.0, door.1, door.2));
+        if !is_door(door) || upper && is_door(&model.voxels[i - 1]) {
+            continue;
+        }
+        for (dx, dz) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+            for at in (1..=DOOR_WAY).map(|i| (x + dx * i, z + dz * i)) {
+                let column = model.column(at.0, at.1).unwrap_or_default().iter();
+                let built = column.filter(|v| block(v) != LIGHT).map(|v| i32::from(v.1));
+                let floor = built.filter(|&r| r <= row + 1).max().map(|r| r + 1);
+                // Two steps down or one up; past a drop, a wall or the drawing's edge no more.
+                let Some(floor) = floor.filter(|f| (row - 2..=row + 1).contains(f)) else {
+                    break;
+                };
+                ways.entry(at).or_default().push((floor, row));
+            }
+        }
+    }
+    ways
+}
+
 /// `place_beside` with no neighbour to keep.
 #[cfg(test)]
 fn place_one(editor: &mut WorldEditor, args: &Args, placement: &LandmarkPlacement) {
@@ -3433,6 +3478,11 @@ fn place_beside(
         (base_y + low, layers)
     };
 
+    let ways = match kept {
+        Some(k) if !k.is_empty() => door_ways(&model),
+        _ => HashMap::new(),
+    };
+
     // Sampling the destination grid keeps it hole-free at any rotation or scale.
     for wz in min_z..=max_z {
         for wx in min_x..=max_x {
@@ -3493,14 +3543,27 @@ fn place_beside(
                 } else {
                     top
                 };
-                // A neighbour's wall stays wherever the drawing holds no block, in a doorway too.
+                // A neighbour's wall stays wherever the drawing holds no block, but before no door.
                 let beside = kept.is_some_and(|k| k.contains(&(wx, wz)));
+                // Two blocks of door and one for a step up, and never under two over the floor.
+                let rows = |&(floor, row): &(i32, i32)| {
+                    let foot = door_foot(row - landmark.ground_y, args.scale);
+                    let floor = layer(floor - landmark.ground_y);
+                    floor..(base_y + foot + 3).max(floor + 2)
+                };
+                let ways: Vec<std::ops::Range<i32>> = spots
+                    .iter()
+                    .filter(|_| beside)
+                    .filter_map(|spot| ways.get(spot))
+                    .flat_map(|ways| ways.iter().map(rows))
+                    .collect();
                 let drawn = |y: i32| {
                     let row = usize::try_from(y - column_bottom).ok();
                     row.and_then(|i| layers.get(i)).is_some_and(Option::is_some)
                 };
                 for y in clear_from.max(world_floor)..top {
-                    if beside && y > terrain && !drawn(y) {
+                    let way = ways.iter().any(|w| w.contains(&y));
+                    if beside && y > terrain && !drawn(y) && !way {
                         continue;
                     }
                     if editor.get_block_absolute(wx, y, wz).is_some() {
@@ -6520,36 +6583,213 @@ mod tests {
         assert_eq!(after(&|_| false), [[stone, planks, None, None], cut, cut]);
     }
 
-    // A neighbour the drawing reaches into keeps its wall there and none of the room behind it.
-    #[test]
-    fn a_neighbour_drawn_into_keeps_its_wall_and_no_floor() {
+    /// What stands at `look` once a drawing is placed beside a house, BRICK standing at `built`.
+    fn beside_a_neighbour(
+        name: &str,
+        cells: &[([i16; 3], &str)],
+        size: [i16; 3],
+        neighbour: [i32; 4],
+        built: &[[i32; 3]],
+        look: &[[i32; 3]],
+    ) -> Vec<Option<Block>> {
         use crate::block_definitions::BRICK;
         use crate::element_processing::building_test_support::rect_way;
-        let mut cells: Vec<([i16; 3], &str)> = (0..36)
-            .map(|i| ([i % 6, 0, i / 6], "minecraft:stone"))
-            .collect();
-        cells.push(([0, 3, 0], "minecraft:stone"));
-        let schem = crate::structures::schematic::test_schem([6, 4, 6], &cells);
+        let schem = crate::structures::schematic::test_schem(size, cells);
         let llbbox = LLBBox::new(40.7432, -73.9983, 40.7454, -73.9953).unwrap();
         let args = world_turned(CHELSEA_BBOX, -29.0);
-        let d = drawing_of(&schem, [6, 4, 6], -29.0, "into");
+        let d = drawing_of(&schem, size.map(i32::from), -29.0, name);
         let mut landmarks = LandmarkPrescan::default();
         landmarks.add_drawing(judged(&d, &args, llbbox).unwrap());
         let p = &landmarks.placements[0];
         let (x0, z0) = (p.world_x, p.world_z);
-        let house = rect_way(8, x0 + 3, z0, x0 + 12, z0 + 5, &[("building", "yes")]);
+        let [ax, az, bx, bz] = neighbour;
+        let house = rect_way(
+            8,
+            x0 + ax,
+            z0 + az,
+            x0 + bx,
+            z0 + bz,
+            &[("building", "yes")],
+        );
         let elements = [ProcessedElement::Way(house)];
-        let bbox = XZBBox::rect_from_min_max(x0 - 9, z0 - 9, x0 + 20, z0 + 20).unwrap();
+        let bbox = XZBBox::rect_from_min_max(x0 - 19, z0 - 19, x0 + 30, z0 + 30).unwrap();
         let mut editor =
             WorldEditor::new(std::path::PathBuf::from("/dev/null/unused"), &bbox, llbbox);
-        let high = editor.get_ground_level(x0, z0) + 3;
-        for x in 2..=7 {
-            editor.set_block_absolute(BRICK, x0 + x, high, z0 + 2, None, None);
+        let base = editor.get_ground_level(x0, z0) + 1;
+        for &[x, y, z] in built {
+            editor.set_block_absolute(BRICK, x0 + x, base + y, z0 + z, None, None);
         }
         let kept = landmarks.neighbours_kept(&elements, &args, |_| true);
         landmarks.place(&mut editor, &args, &[0], &kept);
-        let left = (2..=7).filter(|x| editor.get_block_absolute(x0 + x, high, z0 + 2).is_some());
-        assert_eq!(left.collect::<Vec<_>>(), [3, 6, 7]);
+        let at = |&[x, y, z]: &[i32; 3]| editor.get_block_absolute(x0 + x, base + y, z0 + z);
+        look.iter().map(at).collect()
+    }
+
+    // A neighbour the drawing reaches into keeps its wall while that closes a room, and no floor.
+    #[test]
+    fn a_neighbour_drawn_into_keeps_a_wall_beside_its_room_and_no_floor() {
+        let mut cells: Vec<([i16; 3], &str)> = (0..36)
+            .map(|i| ([i % 6, 0, i / 6], "minecraft:stone"))
+            .collect();
+        cells.push(([0, 3, 0], "minecraft:stone"));
+        let row: Vec<[i32; 3]> = (2..=7).map(|x| [x, 2, 2]).collect();
+        let left = |wall: i32| -> Vec<i32> {
+            let name = format!("into {wall}");
+            let at = beside_a_neighbour(&name, &cells, [6, 4, 6], [wall, 0, 12, 5], &row, &row);
+            (2..=7).filter(|x| at[*x as usize - 2].is_some()).collect()
+        };
+        assert_eq!(left(5), [5, 6, 7]);
+        assert_eq!(left(4), [4, 5, 6, 7]);
+        assert_eq!(left(3), [6, 7]);
+    }
+
+    // A tower drawn in the corner of a neighbour's outline, its door behind that outline's wall.
+    #[test]
+    fn a_neighbours_wall_far_from_its_rooms_does_not_cross_a_drawing() {
+        let mut cells: Vec<([i16; 3], &str)> = (0..72)
+            .map(|i| ([i % 8, 0, i / 8], "minecraft:stone"))
+            .collect();
+        for x in 0..8 {
+            cells.extend((1..4).map(|y| ([x, y, 3], "minecraft:stone")));
+        }
+        cells.retain(|(at, _)| !matches!(at, [3, 1 | 2, 3]));
+        cells.push(([3, 1, 3], "minecraft:oak_door[facing=north,half=lower]"));
+        cells.push(([3, 2, 3], "minecraft:oak_door[facing=north,half=upper]"));
+        let wall: Vec<[i32; 3]> = (-9..=16)
+            .flat_map(|x| (1..4).map(move |y| [x, y, 2]))
+            .collect();
+        let look = [[3, 1, 3], [3, 1, 2], [3, 2, 2], [4, 1, 2], [-1, 1, 2]];
+        let at = beside_a_neighbour("door", &cells, [8, 4, 9], [-9, 2, 16, 16], &wall, &look);
+        assert!(at[0].is_some_and(|b| b.name().ends_with("_door")));
+        assert_eq!(at[1..4], [None; 3], "the way out of the door");
+        assert!(at[4].is_some(), "beside the drawing the wall stands");
+    }
+
+    // A porch two deep in a neighbour's edge: its wall would close a room there, and the door.
+    #[test]
+    fn a_neighbours_wall_gives_way_in_a_porch_as_high_as_the_door_needs() {
+        let porch = |x: i16, z: i16| x == 3 && z < 2;
+        let door = |x: i16, y: i16, z: i16| (x, z) == (3, 2) && (y == 1 || y == 2);
+        let mut cells: Vec<([i16; 3], &str)> = Vec::new();
+        for (x, z) in (0..8).flat_map(|x| (0..9).map(move |z| (x, z))) {
+            cells.push(([x, 0, z], "minecraft:stone"));
+            for y in (1..6).filter(|&y| z < 3 && !porch(x, z) && !door(x, y, z)) {
+                cells.push(([x, y, z], "minecraft:stone"));
+            }
+        }
+        cells.push(([3, 1, 2], "minecraft:oak_door[facing=north,half=lower]"));
+        cells.push(([3, 2, 2], "minecraft:oak_door[facing=north,half=upper]"));
+        let wall: Vec<[i32; 3]> = (-1..=1)
+            .flat_map(|z| (1..6).map(move |y| [3, y, z]))
+            .collect();
+        let at = beside_a_neighbour("porch", &cells, [8, 6, 9], [3, -9, 16, 1], &wall, &wall);
+        let stands: Vec<bool> = at.iter().map(Option::is_some).collect();
+        let (whole, open) = ([true; 5], [false, false, false, true, true]);
+        assert_eq!(stands, [whole, open, open].concat());
+    }
+
+    // A neighbour's wall along a passage five columns long, to a door at its end.
+    #[test]
+    fn a_neighbours_wall_gives_way_three_columns_before_a_door_and_not_down_a_drop() {
+        let wall: Vec<[i32; 3]> = (0..5)
+            .flat_map(|z| (1..9).map(move |y| [3, y, z]))
+            .collect();
+        // The rows left standing in each column of the passage, from the far end to the door.
+        let stands = |name: &str, door: i16, mat: bool| -> Vec<Vec<i32>> {
+            let mut cells: Vec<([i16; 3], &str)> = Vec::new();
+            for (x, z) in (0..12).flat_map(|x| (0..12).map(move |z| (x, z))) {
+                if x > 3 && z < 5 {
+                    continue;
+                }
+                cells.push(([x, 0, z], "minecraft:stone"));
+                let open = |y: i16| x == 3 && (z < 5 || z == 5 && (door..door + 2).contains(&y));
+                let built = (1..9).filter(|&y| z < 6 && !open(y));
+                cells.extend(built.map(|y| ([x, y, z], "minecraft:stone")));
+            }
+            if mat {
+                cells.push(([3, door, 4], "minecraft:white_carpet"));
+            }
+            let halves = ["lower", "upper"].map(|h| format!("minecraft:oak_door[half={h}]"));
+            for (y, half) in (door..).zip(&halves) {
+                cells.push(([3, y, 5], half));
+            }
+            let at = beside_a_neighbour(name, &cells, [12, 9, 12], [3, -9, 16, 4], &wall, &wall);
+            let row = |(y, b): (i32, &Option<Block>)| b.map(|_| y);
+            at.chunks(8)
+                .map(|column| (1..).zip(column).filter_map(row).collect())
+                .collect()
+        };
+        let whole: Vec<i32> = (1..9).collect();
+        let from = |row: i32| (row..9).collect::<Vec<i32>>();
+        for (name, door, over) in [("level", 1, 4), ("two steps down", 3, 6)] {
+            let way = from(over);
+            let want = [&whole, &whole, &way, &way, &way].map(Vec::clone);
+            assert_eq!(stands(name, door, false), want, "{name}");
+        }
+        // The mat itself stays, and the way goes on past it.
+        let (way, mat) = (from(4), [vec![1], from(4)].concat());
+        let want = [&whole, &whole, &way, &way, &mat].map(Vec::clone);
+        assert_eq!(stands("a mat", 1, true), want);
+        assert_eq!(stands("over a court", 4, false), vec![whole; 5]);
+    }
+
+    #[test]
+    fn a_neighbours_wall_leaves_a_door_free_at_every_scale() {
+        use crate::block_definitions::{BRICK, WHITE_CARPET};
+        use crate::element_processing::building_test_support::rect_way;
+        // A passage five metres long between a wall and a neighbour's, to a door at its end.
+        let mut cells: Vec<([i16; 3], &str)> = Vec::new();
+        for (x, z) in (0..12).flat_map(|x| (0..12).map(move |z| (x, z))) {
+            if x > 3 && z < 5 {
+                continue;
+            }
+            cells.push(([x, 0, z], "minecraft:stone"));
+            let open = |y: i16| x == 3 && (z < 5 || z == 5 && y < 3);
+            let built = (1..9).filter(|&y| z < 6 && !open(y));
+            cells.extend(built.map(|y| ([x, y, z], "minecraft:stone")));
+        }
+        cells.push(([3, 1, 5], "minecraft:oak_door[facing=north,half=lower]"));
+        cells.push(([3, 2, 5], "minecraft:oak_door[facing=north,half=upper]"));
+        let bare = crate::structures::schematic::test_schem([12, 9, 12], &cells);
+        cells.push(([3, 1, 4], "minecraft:white_carpet"));
+        let matted = crate::structures::schematic::test_schem([12, 9, 12], &cells);
+        let llbbox = LLBBox::new(40.7432, -73.9983, 40.7454, -73.9953).unwrap();
+        for (scale, mat) in [0.5, 1.0, 2.0].map(|s| [(s, false), (s, true)]).concat() {
+            let mut args = world_turned(CHELSEA_BBOX, -29.0);
+            args.scale = scale;
+            let name = format!("door at {scale}, mat {mat}");
+            let schem = if mat { &matted } else { &bare };
+            let d = drawing_of(schem, [12, 9, 12], -29.0, &name);
+            let mut landmarks = LandmarkPrescan::default();
+            landmarks.add_drawing(judged(&d, &args, llbbox).unwrap());
+            let p = &landmarks.placements[0];
+            let (x0, z0) = (p.world_x, p.world_z);
+            let blocks = |metres: i32| (f64::from(metres) * scale).round() as i32;
+            let (wall, far, near) = (x0 + blocks(3), z0 + blocks(-9), z0 + blocks(4));
+            let house = rect_way(8, wall, far, x0 + blocks(16), near, &[("building", "yes")]);
+            let elements = [ProcessedElement::Way(house)];
+            let bbox = XZBBox::rect_from_min_max(x0 - 60, z0 - 60, x0 + 60, z0 + 60).unwrap();
+            let mut editor =
+                WorldEditor::new(std::path::PathBuf::from("/dev/null/unused"), &bbox, llbbox);
+            let base = editor.get_ground_level(x0, z0) + 1;
+            for (y, z) in (base..base + 16).flat_map(|y| (far..=near).map(move |z| (y, z))) {
+                editor.set_block_absolute(BRICK, wall, y, z, None, None);
+            }
+            let kept = landmarks.neighbours_kept(&elements, &args, |_| true);
+            landmarks.place(&mut editor, &args, &[0], &kept);
+            let at = |y: i32, z: i32| editor.get_block_absolute(wall, y, z);
+            let is_door = |b: Option<Block>| b.is_some_and(|b| b.name().ends_with("_door"));
+            let mut cells = (z0..z0 + 30).flat_map(|z| (base..base + 16).map(move |y| (y, z)));
+            let (foot, z) = cells.find(|&(y, z)| is_door(at(y, z))).unwrap();
+            assert_eq!(foot, base + blocks(1).max(1), "at {scale}");
+            // Two rows to stand in over the floor or the mat, and three over the door's own.
+            let mut rows = foot..base + 16;
+            let floor = rows.find(|&y| at(y, z - 1) != Some(WHITE_CARPET)).unwrap();
+            assert_eq!(floor > foot, mat, "{name}");
+            let over = (foot + 3).max(floor + 2);
+            assert!((floor..over).all(|y| at(y, z - 1).is_none()), "{name}");
+            assert_eq!(at(over, z - 1), Some(BRICK), "{name}");
+        }
     }
 
     // Only placed drawings are kept, each file once, within a bound.
