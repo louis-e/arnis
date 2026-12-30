@@ -4,6 +4,7 @@
 use crate::args::Args;
 use crate::coordinate_system::cartesian::XZBBox;
 use crate::coordinate_system::geographic::LLBBox;
+use crate::map_item::map_id_of;
 use crate::world_utils::WorldLayout;
 use clap::ValueEnum;
 use std::fs;
@@ -168,11 +169,25 @@ pub fn prepare_staging(
     Ok(dir)
 }
 
-/// First map id of staging world `index`, given the next free one in the live world.
-pub fn first_map_id(live_next: i32, index: usize) -> i32 {
-    live_next
+/// The map ids of staging world `index`, given the next free one in the live world.
+fn worker_map_ids(live_next: i32, index: usize) -> Result<std::ops::Range<i32>, String> {
+    let index = i32::try_from(index).map_err(|_| crate::map_item::NO_MAP_IDS)?;
+    let first = live_next
         .saturating_add(10_000)
-        .saturating_add(MAP_IDS_PER_WORKER.saturating_mul(index as i32))
+        .saturating_add(MAP_IDS_PER_WORKER.saturating_mul(index));
+    let end = first
+        .checked_add(MAP_IDS_PER_WORKER)
+        .ok_or(crate::map_item::NO_MAP_IDS)?;
+    Ok(first..end)
+}
+
+/// Keep player-created maps outside every worker's range while the server is running.
+pub(super) fn reserve_worker_maps(world: &Path, next: i32, count: usize) -> Result<(), String> {
+    if let Some(last) = count.checked_sub(1) {
+        let end = worker_map_ids(next, last)?.end;
+        crate::map_item::set_map_counter(world, end - 1)?;
+    }
+    Ok(())
 }
 
 fn copy_dir(src: &Path, dst: &Path) -> Result<(), String> {
@@ -187,19 +202,6 @@ fn copy_dir(src: &Path, dst: &Path) -> Result<(), String> {
         }
     }
     Ok(())
-}
-
-/// Map id of a map file, in either layout's naming.
-pub fn map_id_of(name: &str) -> Option<i32> {
-    let stem = name.strip_suffix(".dat")?;
-    stem.strip_prefix("map_").unwrap_or(stem).parse().ok()
-}
-
-pub fn map_file_name(layout: WorldLayout, id: i32) -> String {
-    match layout {
-        WorldLayout::Legacy => format!("map_{id}.dat"),
-        WorldLayout::Dimensions => format!("{id}.dat"),
-    }
 }
 
 /// What a finished tile left in its staging world.
@@ -220,12 +222,13 @@ fn collect(staging: &Path, rx: i32, rz: i32) -> Result<Staged, String> {
         return Err("the tile wrote no region".to_string());
     }
     let mut maps = Vec::new();
-    if let Ok(entries) = fs::read_dir(layout.maps_dir(staging)) {
-        for e in entries.flatten() {
-            let name = e.file_name().to_string_lossy().into_owned();
-            if let Some(id) = map_id_of(&name) {
-                maps.push((id, e.path()));
-            }
+    // prepare_staging created this folder with the worker's counter. Never deliver
+    // a region with a partial list of the maps its frames reference.
+    let entries = fs::read_dir(layout.maps_dir(staging)).map_err(|e| e.to_string())?;
+    for entry in entries {
+        let entry = entry.map_err(|e| e.to_string())?;
+        if let Some(id) = map_id_of(&entry.file_name().to_string_lossy()) {
+            maps.push((id, entry.path()));
         }
     }
     let preview = crate::one_world::Manifest::load(staging)
@@ -279,12 +282,14 @@ impl Workers {
         let mut jobs = Vec::new();
         let mut children = Vec::new();
         for index in 0..count {
-            let staging = prepare_staging(world_dir, index, first_map_id(live_next_map, index))?;
+            let map_ids = worker_map_ids(live_next_map, index)?;
+            let staging = prepare_staging(world_dir, index, map_ids.start)?;
             let (tx, rx) = channel::<Job>();
             let child: Arc<Mutex<Option<Child>>> = Arc::new(Mutex::new(None));
             let ctx = WorkerCtx {
                 exe: exe.clone(),
                 staging,
+                map_ids,
                 output_dir: live_root(world_dir),
                 name: staging_name(index),
                 flags: flags.clone(),
@@ -363,6 +368,7 @@ impl Workers {
 struct WorkerCtx {
     exe: PathBuf,
     staging: PathBuf,
+    map_ids: std::ops::Range<i32>,
     output_dir: PathBuf,
     name: String,
     flags: Vec<String>,
@@ -434,7 +440,11 @@ impl WorkerCtx {
                 last_error(&log_path).unwrap_or_else(|| format!("the tile failed ({status})"))
             );
         }
-        collect(&self.staging, job.rx, job.rz)
+        let staged = collect(&self.staging, job.rx, job.rz)?;
+        if staged.maps.iter().any(|(id, _)| !self.map_ids.contains(id)) {
+            return Err("Live worker out of map ids. Restart Live to continue.".into());
+        }
+        Ok(staged)
     }
 }
 
@@ -541,7 +551,32 @@ mod tests {
     }
 
     #[test]
+    fn live_workers_have_distinct_ranges_even_near_the_id_limit() {
+        let next = i32::MAX - 10_000 - 2 * MAP_IDS_PER_WORKER;
+        let first = worker_map_ids(next, 0).unwrap();
+        let second = worker_map_ids(next, 1).unwrap();
+        assert_eq!(first.start, next + 10_000);
+        assert_eq!(first.end, second.start);
+        assert_eq!(second.end, i32::MAX);
+        assert!(worker_map_ids(next, 2).is_err());
+        assert!(worker_map_ids(i32::MAX, 0).is_err());
+    }
+
+    #[test]
+    fn player_maps_start_after_the_last_live_worker() {
+        let tmp = tempfile::tempdir().unwrap();
+        let world = tmp.path();
+        let next = crate::map_item::FIRST_MAP_ID;
+        reserve_worker_maps(world, next, 2).unwrap();
+        assert_eq!(
+            crate::map_item::begin_map_ids(world).unwrap(),
+            worker_map_ids(next, 1).unwrap().end
+        );
+    }
+
+    #[test]
     fn map_names_are_read_in_both_layouts() {
+        use crate::map_item::map_file_name;
         assert_eq!(map_id_of("map_1000042.dat"), Some(1_000_042));
         assert_eq!(map_id_of("1000042.dat"), Some(1_000_042));
         assert_eq!(map_id_of("idcounts.dat"), None);

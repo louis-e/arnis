@@ -663,8 +663,14 @@ pub fn prepare_unit(
     }
     #[cfg(any(test, debug_assertions))]
     crate::scale::child::fail_for_test(lease.piece as usize);
+    if !args.prewarm && lease.first_map_id < crate::map_item::FIRST_MAP_ID {
+        return Err("This piece has no map ids reserved. Restart the job.".to_string());
+    }
     crate::map_item::leave_counter_to_coordinator(
-        lease.first_map_id + crate::scale::MAP_IDS_PER_PIECE - 1,
+        lease
+            .first_map_id
+            .checked_add(crate::scale::MAP_IDS_PER_PIECE - 1)
+            .ok_or(crate::map_item::NO_MAP_IDS)?,
     );
     let (_, llbbox) = resolve(world_dir, requested, args, &mut false, Some(&lease))?;
     if let Some(run) = args.one_world_run.as_mut() {

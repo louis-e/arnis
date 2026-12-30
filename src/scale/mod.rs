@@ -335,8 +335,8 @@ struct Job {
     area_base: u32,
     /// Each piece's share of the reserved area ids, by region key.
     slots: serde_json::Map<String, Value>,
-    /// False in a prewarm, which takes no ids.
-    reserve: bool,
+    /// Next free map id under the world lock. A prewarm takes no ids.
+    next_map_id: Mutex<Option<i32>>,
     /// Cells left out, by plan index: `--skip-cells`, kept in `job.json`.
     skip: BTreeSet<usize>,
     /// The head piece an earlier run chose and did not build, kept in `job.json`.
@@ -462,7 +462,11 @@ impl Job {
             dir,
             area_base,
             slots,
-            reserve,
+            next_map_id: Mutex::new(
+                reserve
+                    .then(|| crate::map_item::begin_map_ids(world_dir))
+                    .transpose()?,
+            ),
             skip,
             head,
             recorded,
@@ -490,26 +494,20 @@ impl Job {
 
     /// The map ids piece `i` took when an earlier run started it, from its lease.
     fn kept_map_id(&self, i: usize) -> Option<i32> {
-        let lease = std::fs::read_to_string(self.lease_path(i)).ok()?;
-        let first = serde_json::from_str::<UnitLease>(&lease).ok()?.first_map_id;
-        let range = crate::map_item::FIRST_MAP_ID..=i32::MAX - MAP_IDS_PER_PIECE + 1;
-        range.contains(&first).then_some(first)
+        lease_map_id(&self.lease_path(i)).ok().flatten()
     }
 
     /// Piece `i`'s own range of map ids: the one it has, else the next off the world's
     /// counter, taken as it starts, so the world spends ids only on the cells a run builds.
     fn first_map_id(&self, world_dir: &Path, i: usize) -> Result<i32, String> {
-        static COUNTER: Mutex<()> = Mutex::new(());
         if let Some(first) = self.kept_map_id(i) {
             return Ok(first);
         }
-        // A prewarm writes no maps.
-        if !self.reserve {
+        // A missing counter file partway through a run cannot reuse an earlier range.
+        let mut next = lock(&self.next_map_id);
+        let Some(first) = *next else {
             return Ok(0);
-        }
-        let _guard = lock(&COUNTER);
-        let maps = crate::world_utils::WorldLayout::of(world_dir).maps_dir(world_dir);
-        let first = crate::map_item::next_map_id(&maps);
+        };
         if pieces_with_map_ids(first) == 0 {
             return Err(
                 "This world has no map ids left for another piece; use a new One World."
@@ -517,7 +515,9 @@ impl Job {
             );
         }
         // Before the piece starts: no other piece or run may be handed these ids.
-        crate::map_item::set_map_counter(world_dir, first + MAP_IDS_PER_PIECE - 1)?;
+        let end = first + MAP_IDS_PER_PIECE;
+        crate::map_item::set_map_counter(world_dir, end - 1)?;
+        *next = Some(end);
         Ok(first)
     }
 
@@ -544,6 +544,41 @@ fn read_result(path: &Path) -> Option<PieceResult> {
 
 fn lease_path(dir: &Path, piece: usize) -> PathBuf {
     dir.join(format!("piece-{piece}.lease.json"))
+}
+
+fn lease_map_id(path: &Path) -> std::io::Result<Option<i32>> {
+    let bytes = std::fs::read(path)?;
+    let range = crate::map_item::FIRST_MAP_ID..=i32::MAX - MAP_IDS_PER_PIECE + 1;
+    Ok(serde_json::from_slice::<UnitLease>(&bytes)
+        .ok()
+        .map(|lease| lease.first_map_id)
+        .filter(|id| range.contains(id)))
+}
+
+/// A stopped job can still resume into its entire range, including ids that have
+/// no files yet. Recover those reservations too if the world's counter was lost.
+pub(crate) fn last_reserved_map_id(world_dir: &Path) -> std::io::Result<i32> {
+    let jobs = match std::fs::read_dir(world_dir.join(one_world::JOBS_DIR)) {
+        Ok(jobs) => jobs,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(-1),
+        Err(e) => return Err(e),
+    };
+    let mut last = -1;
+    for job in jobs {
+        let job = job?;
+        if !job.file_type()?.is_dir() {
+            continue;
+        }
+        for file in std::fs::read_dir(job.path())? {
+            let file = file?;
+            if file.file_name().to_string_lossy().ends_with(".lease.json") {
+                if let Some(first) = lease_map_id(&file.path())? {
+                    last = last.max(first + (MAP_IDS_PER_PIECE - 1));
+                }
+            }
+        }
+    }
+    Ok(last)
 }
 
 /// Skip Built must make the same decision for the overwrite warning and the actual
@@ -972,13 +1007,14 @@ pub fn run_with(
     // Refused before any piece starts, not when the ids run out halfway.
     let to_build = head.iter().chain(&queue);
     let need = to_build.filter(|&&i| job.kept_map_id(i).is_none()).count();
-    let maps = crate::world_utils::WorldLayout::of(world_dir).maps_dir(world_dir);
-    let room = pieces_with_map_ids(crate::map_item::next_map_id(&maps));
-    if need > room && !args.prewarm {
-        return Err(format!(
-            "This world has map ids left for {room} pieces and this run builds {need}; use \
-             larger pieces (--unit-regions) or a new One World."
-        ));
+    if let Some(first) = *lock(&job.next_map_id) {
+        let room = pieces_with_map_ids(first);
+        if need > room {
+            return Err(format!(
+                "This world has map ids left for {room} pieces and this run builds {need}; use \
+                 larger pieces (--unit-regions) or a new One World."
+            ));
+        }
     }
 
     let largest = units.iter().map(|u| u.regions).max().unwrap_or(1);
@@ -2561,8 +2597,18 @@ second
         for (i, first) in [(2, start), (0, start + MAP_IDS_PER_PIECE)] {
             assert_eq!(job.first_map_id(&w, i).unwrap(), first);
             lease(&job, i, first);
+            if i == 2 {
+                std::fs::remove_file(maps.join("idcounts.dat")).unwrap();
+            }
         }
         assert_eq!(next(), start + 2 * MAP_IDS_PER_PIECE);
+        // Even before either piece writes a map, a missing counter must not free
+        // its ids for the next run.
+        std::fs::remove_file(maps.join("idcounts.dat")).unwrap();
+        assert_eq!(
+            crate::map_item::begin_map_ids(&w).unwrap(),
+            start + 2 * MAP_IDS_PER_PIECE
+        );
         let job = Job::open(&w, "j".into(), &units, &[], true).unwrap();
         assert_eq!(job.first_map_id(&w, 2).unwrap(), start);
         assert_eq!(next(), start + 2 * MAP_IDS_PER_PIECE);
@@ -2576,6 +2622,7 @@ second
         );
         // No room for another piece: an error, not ids past the end.
         crate::map_item::set_map_counter(&w, i32::MAX - MAP_IDS_PER_PIECE).unwrap();
+        let job = Job::open(&w, "j".into(), &units, &[], true).unwrap();
         assert!(job.first_map_id(&w, 3).unwrap_err().contains("no map ids"));
     }
 

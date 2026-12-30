@@ -26,11 +26,17 @@ static BRANDING_MAP_PNG: &[u8] = include_bytes!("../assets/branding/arnismc_map.
 // 1.21.4, the format these maps are written in. A newer world upgrades them on load.
 const MAP_FORMAT_DATA_VERSION: i32 = 4189;
 
-fn map_file_name(layout: WorldLayout, map_id: i32) -> String {
+pub(crate) fn map_file_name(layout: WorldLayout, map_id: i32) -> String {
     match layout {
         WorldLayout::Legacy => format!("map_{map_id}.dat"),
         WorldLayout::Dimensions => format!("{map_id}.dat"),
     }
+}
+
+/// Accept either spelling when recovering or moving map files.
+pub(crate) fn map_id_of(name: &str) -> Option<i32> {
+    let stem = name.strip_suffix(".dat")?;
+    stem.strip_prefix("map_").unwrap_or(stem).parse().ok()
 }
 
 /// A world's map folder, in the layout the world is in.
@@ -54,10 +60,6 @@ impl MapStore {
             layout,
             data_version,
         })
-    }
-
-    fn next_id(&self) -> i32 {
-        next_map_id(&self.dir)
     }
 
     fn map_path(&self, map_id: i32) -> PathBuf {
@@ -105,6 +107,10 @@ fn check_share(registry: &DecalRegistry, last_id: Option<i32>) -> Result<(), Str
         )),
         _ => Ok(()),
     }
+}
+
+pub(crate) fn check_decal_ids(registry: &DecalRegistry) -> Result<(), String> {
+    check_share(registry, piece_last_map_id())
 }
 
 /// Sets the map id counter, so the next map a run or the game makes gets `last_id + 1`.
@@ -228,21 +234,29 @@ fn build_colors(
 /// 0, 1, 2... in its frames. Starting far above them lets the map files be copied over
 /// as they are, without overwriting a map or editing the id counter.
 pub(crate) const FIRST_MAP_ID: i32 = 1_000_000;
+pub(crate) const NO_MAP_IDS: &str = "This world has run out of map ids. Use a new world.";
 
-// Next free map id; respects existing counter files so user maps are never clobbered.
-// 26.1 renamed idcounts.dat to last_id.dat, so check both.
-pub(crate) fn next_map_id(data_dir: &Path) -> i32 {
-    let mut highest: Option<i32> = None;
-    for name in ["idcounts.dat", "last_id.dat"] {
-        if let Ok(Value::Compound(root)) = read_gzip_nbt(&data_dir.join(name)) {
-            if let Some(Value::Compound(data)) = root.get("data") {
-                if let Some(Value::Int(n)) = data.get("map") {
-                    highest = Some(highest.map_or(*n, |h| h.max(*n)));
-                }
-            }
-        }
+fn read_counter(path: &Path) -> i32 {
+    let Ok(Value::Compound(root)) = read_gzip_nbt(path) else {
+        return -1;
+    };
+    let Some(Value::Compound(data)) = root.get("data") else {
+        return -1;
+    };
+    match data.get("map") {
+        Some(Value::Int(id)) => *id,
+        _ => -1,
     }
-    highest.map_or(FIRST_MAP_ID, |h| h.saturating_add(1).max(FIRST_MAP_ID))
+}
+
+// 26.1 renamed idcounts.dat to last_id.dat, so check both.
+fn map_counter(data_dir: &Path) -> i32 {
+    read_counter(&data_dir.join("idcounts.dat")).max(read_counter(&data_dir.join("last_id.dat")))
+}
+
+#[cfg(test)]
+pub(crate) fn next_map_id(data_dir: &Path) -> i32 {
+    map_counter(data_dir).saturating_add(1).max(FIRST_MAP_ID)
 }
 
 fn build_map_dat(
@@ -469,6 +483,7 @@ pub fn write_map_item(
     );
 
     let store = MapStore::open(world_path)?;
+    let branding_id = map_id.checked_add(1).ok_or(NO_MAP_IDS)?;
     let inventory = prepare_inventory(world_path, map_id, true)?;
     let map_dat = build_map_dat(
         colors,
@@ -478,13 +493,12 @@ pub fn write_map_item(
         z_center,
         store.data_version,
     );
+    store.write_counter(branding_id)?;
     store.write_map(map_id, &map_dat)?;
 
     // Branding map is id+1; a decode failure yields a blank map so the frame never breaks.
-    let branding_id = map_id + 1;
     let branding_dat = image_map_dat_or_blank(BRANDING_MAP_PNG, store.data_version);
     store.write_map(branding_id, &branding_dat)?;
-    store.write_counter(branding_id)?;
 
     // Only the preview goes in the hotbar; branding is world-only.
     if let Some((path, bytes)) = inventory {
@@ -498,8 +512,8 @@ pub fn write_branding_map_only(world_path: &Path, map_id: i32) -> Result<(), Str
     let store = MapStore::open(world_path)?;
 
     let branding_dat = image_map_dat_or_blank(BRANDING_MAP_PNG, store.data_version);
-    store.write_map(map_id, &branding_dat)?;
-    store.write_counter(map_id)
+    store.write_counter(map_id)?;
+    store.write_map(map_id, &branding_dat)
 }
 
 /// The arnismc.com map's pixels as Bedrock keeps a map's: RGBA rows, 128 x 128.
@@ -514,27 +528,50 @@ pub fn branding_map_rgba() -> Result<Vec<u8>, String> {
     Ok(img.into_raw())
 }
 
-/// Raises the id counter past every map file in the world. It never lowers it: another
-/// job's reservation past these maps must survive.
-pub fn sync_map_counter(world_path: &Path) -> Result<(), String> {
-    let dir = WorldLayout::of(world_path).maps_dir(world_path);
-    let highest = std::fs::read_dir(&dir)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter_map(|e| {
-            let name = e.file_name().to_string_lossy().into_owned();
-            let id = name.strip_suffix(".dat")?;
-            id.strip_prefix("map_").unwrap_or(id).parse::<i32>().ok()
-        })
-        .max();
-    match highest {
-        Some(highest) => {
-            let store = MapStore::open(world_path)?;
-            store.write_counter(highest.max(store.next_id() - 1))
+/// A copied world or interrupted write can leave maps beyond the saved counter.
+/// Check filenames once per run, under the world lock. A partial directory listing
+/// cannot prove an id is free, so only a missing directory counts as empty.
+fn reconcile_map_counter(world_path: &Path, reserved: i32) -> Result<i32, String> {
+    let layout = WorldLayout::of(world_path);
+    let dir = layout.maps_dir(world_path);
+    let legacy = read_counter(&dir.join("idcounts.dat"));
+    let modern = read_counter(&dir.join("last_id.dat"));
+    let counter = match layout {
+        WorldLayout::Legacy => legacy,
+        WorldLayout::Dimensions => modern,
+    };
+    let mut highest = legacy.max(modern).max(reserved);
+    match std::fs::read_dir(&dir) {
+        Ok(entries) => {
+            for entry in entries {
+                let entry = entry.map_err(|e| format!("read {dir:?}: {e}"))?;
+                if let Some(id) = map_id_of(&entry.file_name().to_string_lossy()) {
+                    highest = highest.max(id);
+                }
+            }
         }
-        None => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(format!("read {dir:?}: {e}")),
     }
+    if highest > counter {
+        // The game records the last id it used.
+        set_map_counter(world_path, highest)?;
+    }
+    Ok(highest)
+}
+
+pub fn sync_map_counter(world_path: &Path) -> Result<(), String> {
+    reconcile_map_counter(world_path, -1).map(|_| ())
+}
+
+/// Start a new allocation after all existing maps and any resumable piece ranges.
+pub(crate) fn begin_map_ids(world_path: &Path) -> Result<i32, String> {
+    let reserved = crate::scale::last_reserved_map_id(world_path)
+        .map_err(|e| format!("read map reservations in {world_path:?}: {e}"))?;
+    reconcile_map_counter(world_path, reserved)?
+        .checked_add(1)
+        .map(|id| id.max(FIRST_MAP_ID))
+        .ok_or_else(|| NO_MAP_IDS.to_string())
 }
 
 /// Redraws a One World's map item from the area previews its manifest
@@ -634,7 +671,10 @@ fn redraw(world_path: &Path, add: bool) -> Result<Option<i32>, String> {
         return Err("no area of this One World has a preview to draw from".to_string());
     }
 
-    let map_id = existing.unwrap_or_else(|| store.next_id());
+    let map_id = match existing {
+        Some(id) => id,
+        None => begin_map_ids(world_path)?,
+    };
     let inventory = if add {
         prepare_inventory(world_path, map_id, false)?
     } else {
@@ -648,10 +688,12 @@ fn redraw(world_path: &Path, add: bool) -> Result<Option<i32>, String> {
         z_center,
         store.data_version,
     );
-    store.write_map(map_id, &map_dat)?;
     if existing.is_none() {
-        sync_map_counter(world_path)?;
+        store.write_counter(map_id)?;
     }
+    // A redraw can replace the player's current map. Leave it intact on a short write.
+    let path = store.map_path(map_id);
+    crate::world_utils::replace_file_atomically(&path, &gzip_nbt_bytes(&path, &map_dat)?)?;
     if manifest.map_id != Some(map_id) {
         crate::one_world::record_map_item(world_path, map_id)?;
     }
@@ -685,7 +727,7 @@ fn hotbar_map_id(world_path: &Path) -> Option<i32> {
         .and_then(item_map_id)
 }
 
-/// Writes one locked map per decal tile and bumps the id counter past them.
+/// Reserves the full set before writing the locked maps, one per decal tile.
 pub fn write_decal_maps(
     world_path: &Path,
     registry: &DecalRegistry,
@@ -694,7 +736,7 @@ pub fn write_decal_maps(
     if registry.is_empty() {
         return Ok(0);
     }
-    check_share(registry, piece_last_map_id())?;
+    check_decal_ids(registry)?;
     let store = MapStore::open(world_path)?;
 
     let raster = preview.map(|p| PreviewRaster {
@@ -704,6 +746,8 @@ pub fn write_decal_maps(
         step: p.step(),
     });
 
+    // A partial write must not let the game issue any of these ids to a player.
+    store.write_counter(registry.max_id().max(map_counter(&store.dir)))?;
     // Render, encode and gzip are independent per decal.
     let entries: Vec<_> = registry.iter().collect();
     // Fills the 97-99.5 band; on large areas this outlasts the region write.
@@ -712,11 +756,10 @@ pub fn write_decal_maps(
     let total_tiles = registry.tile_count().max(1) as usize;
     let tiles_done = AtomicUsize::new(0);
     let emit_step = (total_tiles / 20).max(1);
-    let results: Vec<Result<(i32, usize), String>> = entries
+    entries
         .par_iter()
-        .map(|(key, entry)| {
+        .try_for_each(|(key, entry)| -> Result<(), String> {
             let canvas = render_decal(key, raster.as_ref());
-            let mut highest = i32::MIN;
             let mut written = 0usize;
             for row in 0..entry.rows {
                 for col in 0..entry.cols {
@@ -724,7 +767,6 @@ pub fn write_decal_maps(
                     let dat =
                         build_map_dat(canvas.tile(col, row), 0, false, 0, 0, store.data_version);
                     store.write_map(id, &dat)?;
-                    highest = highest.max(id);
                     written += 1;
                 }
             }
@@ -735,19 +777,9 @@ pub fn write_decal_maps(
                 let f = (after as f64 / total_tiles as f64).min(1.0);
                 emit_gui_progress_update(97.0 + f * 2.5, "Finalizing world...");
             }
-            Ok((highest, written))
-        })
-        .collect();
-    let mut highest = store.next_id() - 1;
-    let mut written = 0usize;
-    for r in results {
-        let (h, w) = r?;
-        highest = highest.max(h);
-        written += w;
-    }
-
-    store.write_counter(highest)?;
-    Ok(written)
+            Ok(())
+        })?;
+    Ok(tiles_done.load(Ordering::Relaxed))
 }
 
 #[cfg(test)]
@@ -778,6 +810,51 @@ mod tests {
         store.write_map(FIRST_MAP_ID + 70, &blank).unwrap();
         sync_map_counter(&world).unwrap();
         assert_eq!(next_map_id(&data), FIRST_MAP_ID + 1000);
+    }
+
+    #[test]
+    fn allocating_maps_checks_files_and_reservations_in_both_layouts() {
+        for (version, layout) in [(4189, WorldLayout::Legacy), (5141, WorldLayout::Dimensions)] {
+            let tmp = tempfile::tempdir().unwrap();
+            let world = tmp.path();
+            let data =
+                Value::Compound(HashMap::from([("DataVersion".into(), Value::Int(version))]));
+            write_gzip_nbt(
+                &world.join("level.dat"),
+                &Value::Compound(HashMap::from([("Data".into(), data)])),
+            )
+            .unwrap();
+            let dir = layout.maps_dir(world);
+            assert_eq!(begin_map_ids(world).unwrap(), FIRST_MAP_ID);
+            assert!(!dir.exists());
+
+            let store = MapStore::open(world).unwrap();
+            assert_eq!(store.layout, layout);
+            let id = FIRST_MAP_ID + 42;
+            let map = build_map_dat(vec![1; 16], 0, false, 0, 0, store.data_version);
+            store.write_map(id, &map).unwrap();
+            // Copied with no counter, then copied with an older one.
+            assert_eq!(begin_map_ids(world).unwrap(), id + 1);
+            assert_eq!(map_counter(&dir), id);
+            store.write_counter(id - 1).unwrap();
+            assert_eq!(begin_map_ids(world).unwrap(), id + 1);
+            assert_eq!(map_counter(&dir), id);
+            store.write_counter(id + 19).unwrap();
+            assert_eq!(begin_map_ids(world).unwrap(), id + 20);
+            assert_eq!(map_counter(&dir), id + 19);
+            let (current, other) = match layout {
+                WorldLayout::Legacy => ("idcounts.dat", "last_id.dat"),
+                WorldLayout::Dimensions => ("last_id.dat", "idcounts.dat"),
+            };
+            std::fs::rename(dir.join(current), dir.join(other)).unwrap();
+            assert_eq!(begin_map_ids(world).unwrap(), id + 20);
+            assert_eq!(read_counter(&dir.join(current)), id + 19);
+            // Never hand the last issued id out again on exhaustion.
+            store.write_counter(i32::MAX).unwrap();
+            sync_map_counter(world).unwrap();
+            assert_eq!(begin_map_ids(world).unwrap_err(), NO_MAP_IDS);
+            assert_eq!(map_counter(&dir), i32::MAX);
+        }
     }
 
     #[test]
@@ -939,6 +1016,25 @@ mod tests {
                 .count(),
             0
         );
+    }
+
+    #[test]
+    fn failed_tile_writes_do_not_release_the_sign_ids() {
+        use crate::decals::DecalKey;
+        let tmp = tempfile::tempdir().unwrap();
+        let world = tmp.path();
+        let registry = DecalRegistry::from_keys(
+            [
+                DecalKey::Pictogram("bus_stop"),
+                DecalKey::Pictogram("recycling"),
+            ]
+            .into_iter()
+            .collect(),
+        );
+        // A directory in the way makes the write fail even under a privileged test runner.
+        std::fs::create_dir_all(map_file(world, DecalRegistry::FIRST_ID)).unwrap();
+        assert!(write_decal_maps(world, &registry, None).is_err());
+        assert_eq!(map_counter(&world.join("data")), registry.max_id());
     }
 
     #[test]
@@ -1218,6 +1314,21 @@ mod tests {
             manifest.to_string(),
         )
         .unwrap();
+    }
+
+    #[test]
+    fn a_redraw_does_not_replace_a_sign_when_the_counter_is_missing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let world =
+            std::path::PathBuf::from(crate::world_utils::create_new_world(tmp.path()).unwrap());
+        two_areas(&world);
+        let store = MapStore::open(&world).unwrap();
+        let sign = build_map_dat(vec![5; 128 * 128], 0, false, 0, 0, store.data_version);
+        store.write_map(FIRST_MAP_ID, &sign).unwrap();
+        let id = redraw_one_world_map(&world).unwrap();
+        assert_eq!(id, FIRST_MAP_ID + 1);
+        assert_eq!(map_counter(&store.dir), id);
+        assert_eq!(read_gzip_nbt(&store.map_path(FIRST_MAP_ID)).unwrap(), sign);
     }
 
     #[test]

@@ -1035,11 +1035,8 @@ pub fn build_context(
     piste_region: SignRegion,
     guide_style: crate::element_processing::guide_signs::Style,
     bounds: &crate::coordinate_system::cartesian::XZBBox,
-) -> Option<SignageContext> {
+) -> Result<SignageContext, String> {
     let level = args.signage;
-    if !level.enabled() {
-        return None;
-    }
     let lat = (llbbox.min().lat() + llbbox.max().lat()) / 2.0;
     let lon = (llbbox.min().lng() + llbbox.max().lng()) / 2.0;
     let region = SignRegion::detect(lat, lon);
@@ -1076,8 +1073,8 @@ pub fn build_context(
         }
     }
 
-    Some(SignageContext {
-        registry: DecalRegistry::from_keys_starting_at(keys, first_map_id),
+    Ok(SignageContext {
+        registry: DecalRegistry::from_keys_starting_at(keys, first_map_id)?,
         level,
         region,
         drives_on_left: guide_style.drives_on_left(),

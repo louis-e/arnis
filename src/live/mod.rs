@@ -440,18 +440,7 @@ fn finish(world_dir: &Path, journal: &Journal) -> Result<(), String> {
             }
         }
     }
-    let maps = WorldLayout::of(world_dir).maps_dir(world_dir);
-    let highest = fs::read_dir(&maps)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter_map(|e| tiles::map_id_of(&e.file_name().to_string_lossy()))
-        .max();
-    if let Some(highest) = highest {
-        if highest >= crate::map_item::next_map_id(&maps) {
-            crate::map_item::set_map_counter(world_dir, highest)?;
-        }
-    }
+    crate::map_item::sync_map_counter(world_dir)?;
     let root = tiles::live_root(world_dir);
     if let Ok(entries) = fs::read_dir(&root) {
         for e in entries.flatten() {
@@ -1074,9 +1063,11 @@ impl Live<'_> {
         let maps_dir = self.layout.maps_dir(&self.world_dir);
         fs::create_dir_all(&maps_dir).map_err(|e| e.to_string())?;
         for (id, src) in &staged.maps {
-            let dst = maps_dir.join(tiles::map_file_name(self.layout, *id));
+            let dst = maps_dir.join(crate::map_item::map_file_name(self.layout, *id));
             if !region::link_no_replace(src, &dst).map_err(|e| e.to_string())? {
-                let _ = fs::remove_file(src);
+                return Err(format!(
+                    "Map {id} already exists. Restart Live to continue."
+                ));
             }
         }
         fs::create_dir_all(&self.region_dir).map_err(|e| e.to_string())?;
@@ -1425,7 +1416,7 @@ fn run(cfg: Config, mut args: Args, reporter: &Reporter) -> Result<(), String> {
         available_mb(),
     );
     let flags = tiles::tile_flags(&args, &manifest);
-    let next_map = crate::map_item::next_map_id(&WorldLayout::of(&world_dir).maps_dir(&world_dir));
+    let next_map = crate::map_item::begin_map_ids(&world_dir)?;
     let workers = tiles::Workers::new(
         &world_dir,
         workers_n,
@@ -1492,6 +1483,12 @@ fn run(cfg: Config, mut args: Args, reporter: &Reporter) -> Result<(), String> {
                 live.top_y,
                 z.floor() as i32,
             )?;
+        }
+        // The game reads the counter at startup. Reserve only once the session
+        // is ready so cancelled downloads do not consume ranges.
+        // A fresh worker also places the spawn map even with signs off.
+        if args.signage.enabled() || manifest.areas.is_empty() {
+            tiles::reserve_worker_maps(&world_dir, next_map, workers_n)?;
         }
         play(
             &cfg,

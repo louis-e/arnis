@@ -1495,20 +1495,14 @@ pub fn generate_world_with_options(
     let first_map_id = if let Some(unit) = one_world.and_then(|run| run.unit.as_ref()) {
         // A piece of a job has its own range, as pieces build side by side.
         unit.first_map_id
-    } else if world_format == WorldFormat::JavaAnvil {
-        let layout = crate::world_utils::WorldLayout::of(&output_path);
-        crate::map_item::next_map_id(&layout.maps_dir(&output_path))
+    } else if world_format == WorldFormat::JavaAnvil && (place_branding || args.signage.enabled()) {
+        crate::map_item::begin_map_ids(&output_path)?
     } else {
         crate::map_item::FIRST_MAP_ID
     };
     let first_decal_id = first_map_id
-        + if wants_map_item {
-            2
-        } else if place_branding {
-            1
-        } else {
-            0
-        };
+        .checked_add(i32::from(wants_map_item) + i32::from(place_branding))
+        .ok_or(crate::map_item::NO_MAP_IDS)?;
     // Road markings, ski runs and their board decals read the whole job's region.
     let sign_region = {
         let job = ground.anchor().unwrap_or(&llbbox);
@@ -1526,25 +1520,27 @@ pub fn generate_world_with_options(
             (job.min().lng() + job.max().lng()) / 2.0,
         )
     };
-    let mut signage_ctx: Option<Arc<signage::SignageContext>> = (world_format
-        == WorldFormat::JavaAnvil)
-        .then(|| {
-            signage::build_context(
-                &elements,
-                args,
-                llbbox,
-                first_decal_id,
-                sign_region,
-                guide_style,
-                &xzbbox,
-            )
-        })
-        .flatten()
-        .map(Arc::new);
+    let mut signage_ctx: Option<Arc<signage::SignageContext>> =
+        (world_format == WorldFormat::JavaAnvil && args.signage.enabled())
+            .then(|| {
+                signage::build_context(
+                    &elements,
+                    args,
+                    llbbox,
+                    first_decal_id,
+                    sign_region,
+                    guide_style,
+                    &xzbbox,
+                )
+            })
+            .transpose()?
+            .map(Arc::new);
     if let (Some(t), Some(_)) = (signage_start, signage_ctx.as_ref()) {
         eprintln!("[BENCHMARK] signage_prepass_ms={}", t.elapsed().as_millis());
     }
     if let Some(ctx) = &signage_ctx {
+        // A piece must fit its reservation before saving any frames that use these ids.
+        crate::map_item::check_decal_ids(&ctx.registry)?;
         editor.set_signage(Arc::clone(ctx));
         println!(
             "  Signage: {} distinct decals ({} map tiles), {} named intersections",
