@@ -37,7 +37,7 @@ const GREEN_MOTORWAYS: &[&str] = &[
 /// Countries in Europe, where motorway signs are blue unless listed above.
 const EUROPE: &[&str] = &[
     "DE", "AT", "FR", "NL", "BE", "LU", "ES", "PT", "GB", "IE", "PL", "SE", "NO", "HU", "EE", "LV",
-    "BY", "IS", "AD", "MC",
+    "BY", "IS", "AD", "MC", "MT",
 ];
 
 /// Countries driving on the left beyond what `SignRegion` knows.
@@ -48,17 +48,62 @@ const LEFT_HAND: &[&str] = &[
     "KI", "LC", "VC", "GD", "AG", "DM", "KN",
 ];
 
+// Small left-driving territories missing from the 1:110m map. Rectangular
+// bounds for HK and MO also catch parts of Shenzhen and Zhuhai. Include
+// the waters between islands so reclaimed roads get the same driving side.
+//
+// Simplified (latitude, longitude) in degrees. HK and MO use the boundary
+// points in State Council orders 221 and 665 respectively (WGS84).
+// https://www.hmo.gov.cn/2026/08/21/ARTIQs4UPhwNh2jSc65woA4v260821.shtml
+// https://www.hmo.gov.cn/2026/08/21/ARTILryBdEqoiIjAxVYDoRr1260821.shtml
+// The HK land border between points 5 and 6 and the convex hull of Malta
+// and Gozo come from Natural Earth 1:10m Admin 0 v5.1.1 (public domain).
+// https://www.naturalearthdata.com/downloads/10m-cultural-vectors/10m-admin-0-countries/
+#[rustfmt::skip]
+const SMALL_TERRITORIES: &[(&str, &[(f64, f64)])] = &[
+    ("HK", &[
+        (22.5437, 114.2263), (22.5460, 114.2257), (22.5480, 114.2269), (22.5565, 114.2067),
+        (22.5562, 114.1830), (22.5639, 114.1732), (22.5605, 114.1620), (22.5519, 114.1539),
+        (22.5381, 114.1487), (22.5393, 114.1382), (22.5381, 114.1289), (22.5276, 114.1171),
+        (22.5288, 114.1140), (22.5344, 114.1084), (22.5344, 114.0915), (22.5294, 114.0824),
+        (22.5229, 114.0853), (22.5197, 114.0783), (22.5159, 114.0658), (22.5088, 114.0618),
+        (22.5049, 114.0580), (22.5010, 114.0422), (22.5101, 113.9951), (22.4724, 113.9478),
+        (22.4288, 113.8691), (22.3333, 113.8691), (22.2731, 113.8474), (22.2677, 113.8390),
+        (22.2171, 113.8171), (22.1839, 113.8324), (22.1425, 113.8966), (22.1367, 113.9224),
+        (22.1485, 113.9396), (22.1485, 114.2360), (22.1386, 114.2552), (22.1485, 114.2840),
+        (22.1485, 114.5024), (22.3651, 114.5024), (22.4687, 114.4549), (22.5450, 114.4551),
+        (22.5620, 114.4340), (22.5683, 114.3330), (22.5667, 114.3091), (22.5655, 114.2760),
+        (22.5557, 114.2487), (22.5507, 114.2371), (22.5437, 114.2336),
+    ]),
+    ("MO", &[
+        (22.2154, 113.5509), (22.2170, 113.5508), (22.2166, 113.5476), (22.2170, 113.5444),
+        (22.2163, 113.5434), (22.2132, 113.5417), (22.2130, 113.5409), (22.2136, 113.5381),
+        (22.2135, 113.5349), (22.2123, 113.5331), (22.2074, 113.5347), (22.2067, 113.5354),
+        (22.2023, 113.5356), (22.1945, 113.5336), (22.1885, 113.5292), (22.1879, 113.5302),
+        (22.1866, 113.5292), (22.1845, 113.5284), (22.1822, 113.5282), (22.1770, 113.5294),
+        (22.1733, 113.5320), (22.1721, 113.5321), (22.1570, 113.5395), (22.1508, 113.5452),
+        (22.1454, 113.5496), (22.1156, 113.5483), (22.1089, 113.5496), (22.0988, 113.5710),
+        (22.0767, 113.5710), (22.0767, 113.6102), (22.1089, 113.6301), (22.1656, 113.6301),
+        (22.2041, 113.6052), (22.2040, 113.5711), (22.2091, 113.5690), (22.2122, 113.5623),
+        (22.2160, 113.5520),
+    ]),
+    ("MT", &[
+        (35.8012, 14.5275), (35.8237, 14.4245), (35.8430, 14.3815), (36.0346, 14.1849),
+        (36.0648, 14.1836), (36.0756, 14.2566), (36.0679, 14.2826), (36.0511, 14.3148),
+        (35.9285, 14.5078), (35.8900, 14.5480), (35.8700, 14.5632), (35.8456, 14.5671),
+        (35.8298, 14.5618),
+    ]),
+];
+
 impl Style {
     /// The style at a place: its country's, or a plain green one at sea.
     pub fn at(lat: f64, lon: f64) -> Style {
-        // Too small for the 1:110m borders, and driving on the other side from China.
-        let country = if (22.10..=22.22).contains(&lat) && (113.52..=113.60).contains(&lon) {
-            Some("MO")
-        } else if (22.15..=22.51).contains(&lat) && (113.83..=114.45).contains(&lon) {
-            Some("HK")
-        } else {
-            crate::country::country_at(lat, lon)
-        };
+        let country = SMALL_TERRITORIES
+            .iter()
+            .find_map(|&(code, ring)| {
+                crate::osm_parser::point_in_ring(lat, lon, ring).then_some(code)
+            })
+            .or_else(|| crate::country::country_at(lat, lon));
         let region = SignRegion::detect(lat, lon);
         Style::for_country(country, region.drives_on_left())
     }
@@ -2408,6 +2453,27 @@ mod tests {
         assert!(!Style::at(22.27, 113.57).drives_on_left);
         assert!(!Style::at(22.54, 114.05).drives_on_left);
         assert!(Style::for_country(Some("SZ"), false).drives_on_left);
+    }
+
+    #[test]
+    fn small_territories_keep_left_without_changing_mainland_traffic() {
+        for (lat, lon, code) in [
+            (22.2802, 114.1537, "HK"), // Caine Road
+            (22.308, 113.919, "HK"),   // Chek Lap Kok airport
+            (22.514, 114.065, "HK"),   // Lok Ma Chau
+            (22.144, 113.562, "MO"),   // Cotai
+            (22.214, 113.549, "MO"),   // Border Gate
+            (35.899, 14.515, "MT"),    // Valletta
+            (36.045, 14.238, "MT"),    // Gozo
+            (22.486, 113.911, "CN"),   // Shekou, Shenzhen
+            (22.520, 114.070, "CN"),   // Futian, Shenzhen
+            (22.219, 113.530, "CN"),   // Gongbei, Zhuhai
+            (22.140, 113.530, "CN"),   // Hengqin, Zhuhai
+        ] {
+            let style = Style::at(lat, lon);
+            assert_eq!(style.country(), Some(code), "{lat}, {lon}");
+            assert_eq!(style.drives_on_left(), code != "CN", "{lat}, {lon}");
+        }
     }
 
     #[test]

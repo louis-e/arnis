@@ -1051,8 +1051,16 @@ fn e7(deg: f64) -> i64 {
 #[derive(Clone, Copy, PartialEq)]
 enum Kind {
     Node,
-    Way,
+    Way { closed: bool },
     Relation,
+}
+
+impl Kind {
+    fn way<T: PartialEq>(refs: &[T]) -> Self {
+        Self::Way {
+            closed: refs.len() >= 4 && refs.first() == refs.last(),
+        }
+    }
 }
 
 /// Whether the download would bring in a node with these tags were `key` not among them.
@@ -1115,7 +1123,6 @@ const EXCLUDED: &[(&str, &[&str])] = &[
     ("landuse", &["salt_pond"]),
     ("natural", &["coastline", "bay", "strait"]),
     ("water", &["bay", "ocean", "sea"]),
-    ("tidal", &["yes"]),
     ("waterway", &["tidal_channel"]),
     (
         "place",
@@ -1156,11 +1163,24 @@ fn wanted<'a>(kind: Kind, any_tag: bool, tag: impl Fn(&str) -> Option<&'a str>) 
     if EXCLUDED.iter().any(|&(k, values)| is(k, values)) {
         return false;
     }
+    // ESA misses narrow sections of surveyed canals, even where they meet the sea.
+    // Keep an explicit area only. A waterway centreline would carve along its rim.
+    if tag("tidal") == Some("yes") {
+        return tag("natural") == Some("water")
+            && tag("water") == Some("canal")
+            && tag("area") != Some("no")
+            && tag("waterway").is_none()
+            && match kind {
+                Kind::Node => false,
+                Kind::Way { closed } => closed,
+                Kind::Relation => tag("type") == Some("multipolygon"),
+            };
+    }
     let rail_stop =
         || is("public_transport", RAIL_STOPS) && RAIL_MODES.iter().any(|k| tag(k) == Some("yes"));
     ANY_VALUE.iter().any(|k| tag(k).is_some())
         || match kind {
-            Kind::Way => any_tag,
+            Kind::Way { .. } => any_tag,
             Kind::Node => {
                 rail_stop()
                     || is("place", NODE_PLACES)
@@ -1226,7 +1246,14 @@ fn cut(elements: &[OsmElement], b: E7Box) -> OsmData {
 
     let mut keep_ways: HashSet<u64> = extent
         .iter()
-        .filter(|(id, e)| e.intersects(&b) && wanted_map(Kind::Way, &ways[id].tags))
+        .filter(|(_, e)| e.intersects(&b))
+        .filter(|(id, _)| {
+            let way = ways[id];
+            wanted_map(
+                Kind::way(way.nodes.as_deref().unwrap_or_default()),
+                &way.tags,
+            )
+        })
         .map(|(&id, _)| id)
         .collect();
     let mut keep_rels: Vec<&OsmElement> = rels
@@ -1465,7 +1492,7 @@ fn cut_pbf(pbf: &Path, want: E7Box) -> Result<OsmData> {
         for el in block.elements() {
             let Element::Way(w) = el else { continue };
             let refs: Vec<i64> = w.refs().collect();
-            let candidate = wanted(Kind::Way, w.tags().next().is_some(), |k| {
+            let candidate = wanted(Kind::way(&refs), w.tags().next().is_some(), |k| {
                 w.tags().find(|t| t.0 == k).map(|t| t.1)
             });
             match extent(&refs) {
@@ -1670,6 +1697,40 @@ mod tests {
             .unwrap();
         remove_stale_parts(&dest);
         assert!(!old.exists() && part.exists() && dest.exists());
+    }
+
+    #[test]
+    fn only_explicit_canal_areas_survive_the_tidal_filter() {
+        let water = [("tidal", "yes"), ("natural", "water"), ("water", "canal")];
+        let keep = |kind, extra: &[(&str, &str)]| {
+            wanted(kind, true, |k| {
+                extra.iter().chain(&water).find(|t| t.0 == k).map(|t| t.1)
+            })
+        };
+        let ring = Kind::way(&[1, 2, 3, 1]);
+        assert!(keep(ring, &[]));
+        assert!(keep(ring, &[("area", "yes"), ("salt", "yes")]));
+        assert!(!keep(Kind::Node, &[]));
+        assert!(!keep(Kind::way(&[1, 2, 3, 4]), &[]));
+        assert!(!keep(Kind::way(&[1, 2, 1]), &[]));
+        assert!(!keep(Kind::Relation, &[]));
+        assert!(!keep(Kind::Relation, &[("type", "route")]));
+        let polygon = ("type", "multipolygon");
+        assert!(keep(Kind::Relation, &[polygon]));
+        for conflict in [
+            ("area", "no"),
+            ("natural", "wetland"),
+            ("natural", "coastline"),
+            ("water", "sea"),
+            ("water", "lagoon"),
+            ("waterway", "canal"),
+            ("waterway", "tidal_channel"),
+            ("place", "bay"),
+            ("landuse", "salt_pond"),
+        ] {
+            assert!(!keep(ring, &[conflict]), "{conflict:?}");
+            assert!(!keep(Kind::Relation, &[polygon, conflict]), "{conflict:?}");
+        }
     }
 
     #[test]

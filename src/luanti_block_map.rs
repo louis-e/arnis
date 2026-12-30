@@ -616,7 +616,7 @@ fn to_mineclonia_node(block: Block, props: Option<&Value>) -> LuantiNode {
         270 => return conv_stair(props, "mcl_stairs:stair_blackstone"),    // BLACKSTONE_STAIRS
         271 => "mcl_blackstone:wall",
         272 => "mcl_walls:diorite",
-        273 => "mcl_stairs:slab_deepslate_polished",
+        273 | 553 => "mcl_stairs:slab_deepslate_polished",
         274 => "mcl_signs:wall_sign_oak",
         275 => "mcl_banners:hanging_banner", // BLUE_WALL_BANNER
         276 => "mcl_fences:jungle_fence",

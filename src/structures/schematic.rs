@@ -116,6 +116,7 @@ fn map_structure_block(name: &str) -> Option<BlockWithProperties> {
         "end_stone_brick_wall" => END_STONE_BRICK_WALL,
         "polished_deepslate_wall" => POLISHED_DEEPSLATE_WALL,
         "polished_deepslate_slab" => POLISHED_DEEPSLATE_SLAB,
+        "polished_tuff_slab" => POLISHED_TUFF_SLAB,
         "smooth_stone_slab" => SMOOTH_STONE_SLAB,
         "polished_andesite_slab" => POLISHED_ANDESITE_SLAB,
         "polished_andesite_stairs" => POLISHED_ANDESITE_STAIRS,

@@ -250,7 +250,7 @@ fn family(stem: &str) -> Option<Family> {
             "Rock_Basalt_Half",
             "Rock_Basalt_Cobble_Wall"
         ),
-        "polished_basalt" | "smooth_basalt" => rock!(
+        "polished_basalt" | "smooth_basalt" | "polished_tuff" => rock!(
             "Rock_Basalt_Brick_Smooth",
             "Rock_Basalt_Brick_Stairs",
             "Rock_Basalt_Brick_Smooth_Half",

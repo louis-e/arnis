@@ -687,6 +687,7 @@ impl Block {
             550 => "potted_allium",
             551 => "light_gray_stained_glass_pane",
             552 => "brown_stained_glass_pane",
+            553 => "polished_tuff_slab",
             _ => return drawn_name(self.id),
         })
         // Block ids are u16 handles; keep the name and property tables in sync
@@ -1703,6 +1704,7 @@ pub const BROWN_GLAZED_TERRACOTTA: Block = Block::new(549);
 pub const POTTED_ALLIUM: Block = Block::new(550);
 pub const LIGHT_GRAY_STAINED_GLASS_PANE: Block = Block::new(551);
 pub const BROWN_STAINED_GLASS_PANE: Block = Block::new(552);
+pub const POLISHED_TUFF_SLAB: Block = Block::new(553);
 pub const ORANGE_CONCRETE: Block = Block::new(145);
 pub const REDSTONE_LAMP: Block = Block::new(218);
 // Reuses the retired open-trapdoor slot.

@@ -263,7 +263,11 @@ fn landuse_area(
             block_type
         };
 
-        let is_protected = ground_is_protected(editor, x, z);
+        // These two uses can replace occupied ground. A sloping yard
+        // may meet either half of a door in the wall along its edge.
+        let is_protected = ground_is_protected(editor, x, z)
+            || (matches!(landuse_tag.as_str(), "railway" | "construction")
+                && editor.check_for_block(x, 0, z, Some(super::doors::DOOR_HALVES)));
 
         if landuse_tag == "traffic_island" {
             editor.set_block(actual_block, x, 1, z, None, None);
@@ -1102,6 +1106,8 @@ mod sealed_surface_tests {
         };
         let cache = FloodFillCache::precompute(&[ProcessedElement::Relation(rel.clone())], None);
         editor.set_block(WATER, 8, 0, 8, None, None);
+        editor.set_block(BIRCH_DOOR, 9, 0, 8, None, None);
+        editor.set_block(BIRCH_DOOR, 9, 1, 8, None, None);
         generate_landuse_from_relation(
             &mut editor,
             &rel,
@@ -1111,6 +1117,9 @@ mod sealed_surface_tests {
             &RoadMaskBitmap::new_empty(),
             &surface,
         );
+        for y in 0..=1 {
+            assert!(editor.check_for_block(9, y, 8, Some(&[BIRCH_DOOR])));
+        }
         assert!(
             editor.check_for_block(10, 0, 10, Some(&[GRAVEL])),
             "the corridor"

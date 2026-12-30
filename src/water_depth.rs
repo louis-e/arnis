@@ -1308,7 +1308,7 @@ pub fn carve_lc_water_region(
     for z in z0..=z1 {
         for x in x0..=x1 {
             let coord = XZPoint::new(x - off_x, z - off_z);
-            if ground.cover_class(coord) != LC_WATER {
+            if ground.cover_class(coord) != LC_WATER || editor.in_fountain(x, z) {
                 continue;
             }
             let Some(water_y) = lc_water_surface(ground, coord, editor.get_ground_level(x, z))
@@ -1367,7 +1367,7 @@ fn deepen_shallow_rivers(
     const SURFACE_REACH: i32 = 20;
     for z in z0.max(xzbbox.min_z())..=z1.min(xzbbox.max_z()) {
         for x in x0.max(xzbbox.min_x())..=x1.min(xzbbox.max_x()) {
-            if !bwf.is_river(x, z) {
+            if !bwf.is_river(x, z) || editor.in_fountain(x, z) {
                 continue;
             }
             let coord = XZPoint::new(x - xzbbox.min_x(), z - xzbbox.min_z());

@@ -356,7 +356,7 @@ fn process_element(
     rail_tunnel_points: &mut Vec<railways::RailTunnelPoint>,
     tunnel_internal_endpoints: &highways::TunnelInternalEndpoints,
     tunnel_portals: &highways::TunnelPortalMap,
-    tunnel_cells: &mut Vec<highways::HighwayTunnelCell>,
+    road_work: &mut highways::RoadWork,
     part_groups: &PartGroups,
     relation_part_groups: &RelationPartGroups,
     group_members: &FnvHashMap<u64, Vec<u64>>,
@@ -483,7 +483,7 @@ fn process_element(
                     tunnel_internal_endpoints,
                     tunnel_portals,
                     tunnel_footprint,
-                    tunnel_cells,
+                    road_work,
                     road_markings,
                     building_footprints,
                 );
@@ -773,7 +773,7 @@ fn process_element(
                     tunnel_internal_endpoints,
                     tunnel_portals,
                     tunnel_footprint,
-                    tunnel_cells,
+                    road_work,
                     road_markings,
                     building_footprints,
                 );
@@ -1517,7 +1517,8 @@ pub fn generate_world_with_options(
             (job.min().lng() + job.max().lng()) / 2.0,
         )
     };
-    // Motorway guide signs read the job's country, like the region above.
+    // Signs, paint and traffic share the job's driving side. A sign
+    // region can include countries with different traffic rules.
     let guide_style = {
         let job = ground.anchor().unwrap_or(&llbbox);
         crate::element_processing::guide_signs::Style::at(
@@ -1525,6 +1526,7 @@ pub fn generate_world_with_options(
             (job.min().lng() + job.max().lng()) / 2.0,
         )
     };
+    let drives_on_left = guide_style.drives_on_left();
     let mut signage_ctx: Option<Arc<signage::SignageContext>> = (world_format
         == WorldFormat::JavaAnvil)
         .then(|| {
@@ -1684,6 +1686,7 @@ pub fn generate_world_with_options(
         &elements,
         args.scale,
         sign_region,
+        drives_on_left,
         args.road_detail.paints_crossings(),
         // A One World piece sees only its clipped share of the signalised crossings.
         one_world.is_none() || args.road_detail == road_detail::RoadDetail::Max,
@@ -1699,7 +1702,7 @@ pub fn generate_world_with_options(
 
     // Collect underground railway centerline points for post-ground-fill air carving (phase 2).
     let mut rail_tunnel_points: Vec<railways::RailTunnelPoint> = Vec::new();
-    let mut tunnel_cells: Vec<highways::HighwayTunnelCell> = Vec::new();
+    let mut road_work = highways::RoadWork::default();
 
     // Set ground reference in the editor to enable elevation-aware block placement
     editor.set_ground(Arc::clone(&ground));
@@ -2005,7 +2008,7 @@ pub fn generate_world_with_options(
             crate::element_processing::traffic_lights::SignalIndex::build_beside(
                 &elements,
                 args.scale,
-                sign_region.drives_on_left(),
+                drives_on_left,
                 &road_mask,
                 &mapped_paths,
                 crate::element_processing::traffic_lights::Ground {
@@ -2149,6 +2152,16 @@ pub fn generate_world_with_options(
         one_world.is_some().then_some(&own_rect),
     );
 
+    if args.terrain() {
+        highway_connectivity.plan_continuations(
+            &elements,
+            &editor,
+            &tunnel_portals,
+            &bridge_structures,
+            args.scale,
+        );
+    }
+
     // Resolved before the 3D archetypes so they never claim a landmark's element.
     let relief = editor.elevation_blocks_per_meter();
     let mut landmarks = skylights::with_taken(&ground_skylights, &mut elements, |elements| {
@@ -2250,7 +2263,6 @@ pub fn generate_world_with_options(
     // stand open, built as the traffic lights are then.
     let crossings = {
         use crate::element_processing::level_crossings::{CrossingPlan, Draw};
-        let drives_on_left = sign_region.drives_on_left();
         let post_ground = crate::element_processing::traffic_lights::Ground {
             stands: &|x, z| post_stands(&editor, &wall_footprints, x, z),
             lane: &|x, z| carriageway.contains(x, z),
@@ -2303,11 +2315,12 @@ pub fn generate_world_with_options(
         let net = crate::element_processing::cars::CarNetwork::build_with_heads(
             &elements,
             args.scale,
-            sign_region.drives_on_left(),
+            drives_on_left,
             extras.traffic_lights,
             traffic_signals.as_deref().filter(|s| s.cycling()),
             Some(&road_markings),
             crossings.as_deref(),
+            &bridge_structures.fork_arms,
             &xzbbox,
             |way, x, z| surfaces.y_at(way, x, z),
             // Where the road stops short of a building, a mapped sidewalk or a verge, the
@@ -2334,7 +2347,7 @@ pub fn generate_world_with_options(
             crate::element_processing::pedestrians::WalkNetwork::build(
                 &elements,
                 args.scale,
-                sign_region.drives_on_left(),
+                drives_on_left,
                 extras.traffic_lights,
                 crossings.as_deref().map_or(&[], |c| c.walk_stops()),
                 &xzbbox,
@@ -2916,7 +2929,7 @@ pub fn generate_world_with_options(
             stations.register_levels(&mut tile_editor);
 
             let mut tile_rail_tunnel_points: Vec<railways::RailTunnelPoint> = Vec::new();
-            let mut tile_tunnel_cells: Vec<highways::HighwayTunnelCell> = Vec::new();
+            let mut tile_road_work = highways::RoadWork::default();
 
             highways::note_squares(
                 &mut tile_editor,
@@ -2984,7 +2997,7 @@ pub fn generate_world_with_options(
                     &mut tile_rail_tunnel_points,
                     &tunnel_internal_endpoints,
                     &tunnel_portals,
-                    &mut tile_tunnel_cells,
+                    &mut tile_road_work,
                     &part_groups,
                     &relation_parts,
                     &group_members,
@@ -3079,10 +3092,7 @@ pub fn generate_world_with_options(
                     &mut tile_editor,
                     &tile_rail_tunnel_points,
                 );
-                lights.extend(highways::carve_highway_tunnel_interior(
-                    &mut tile_editor,
-                    &tile_tunnel_cells,
-                ));
+                lights.extend(tile_road_work.finish(&mut tile_editor));
                 highways::light_tunnels(&mut tile_editor, &lights, args.post_apocalyptic);
                 stations::carve_voids(&mut tile_editor, &tile_station_voids);
             }
@@ -3114,7 +3124,7 @@ pub fn generate_world_with_options(
                 tile_idx,
                 tile_editor.into_world(),
                 tile_rail_tunnel_points,
-                tile_tunnel_cells,
+                tile_road_work,
                 tile_road_overrides,
                 tile_station_voids,
                 tile_transparent_to_snow,
@@ -3175,7 +3185,7 @@ pub fn generate_world_with_options(
                         tile_idx,
                         tile_world,
                         tile_rail_tunnel_points,
-                        tile_tunnel_cells,
+                        tile_road_work,
                         tile_road_overrides,
                         tile_station_voids,
                         tile_transparent_to_snow,
@@ -3286,7 +3296,7 @@ pub fn generate_world_with_options(
                                     .into_iter()
                                     .filter(|p| tiles[tile_idx].contains(p.0, p.1)),
                             );
-                            tunnel_cells.extend(tile_tunnel_cells);
+                            road_work.extend(tile_road_work);
                             station_voids.extend(
                                 tile_station_voids
                                     .into_iter()
@@ -3476,7 +3486,7 @@ pub fn generate_world_with_options(
                 &mut rail_tunnel_points,
                 &tunnel_internal_endpoints,
                 &tunnel_portals,
-                &mut tunnel_cells,
+                &mut road_work,
                 &part_groups,
                 &relation_parts,
                 &group_members,
@@ -3602,12 +3612,7 @@ pub fn generate_world_with_options(
         if !rail_tunnel_points.is_empty() {
             lights = railways::carve_rail_tunnel_interior(&mut editor, &rail_tunnel_points);
         }
-        if !tunnel_cells.is_empty() {
-            lights.extend(highways::carve_highway_tunnel_interior(
-                &mut editor,
-                &tunnel_cells,
-            ));
-        }
+        lights.extend(road_work.finish(&mut editor));
         highways::light_tunnels(&mut editor, &lights, args.post_apocalyptic);
         stations::carve_voids(&mut editor, &station_voids);
     }

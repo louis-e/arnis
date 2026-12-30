@@ -130,6 +130,7 @@ pub fn block_before_1_20_3(name: &str) -> Option<&'static str> {
             Some("waxed_exposed_cut_copper")
         }
         "waxed_exposed_copper_door" => Some("iron_door"),
+        "polished_tuff_slab" => Some("polished_deepslate_slab"),
         _ => block_before_1_21_4(name),
     }
 }
@@ -713,6 +714,7 @@ mod tests {
                 "pale_oak_fence",
                 "pale_oak_planks",
                 "pale_oak_trapdoor",
+                "polished_tuff_slab",
                 "short_grass",
                 "waxed_exposed_chiseled_copper",
                 "waxed_exposed_copper_door",
