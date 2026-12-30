@@ -112,12 +112,10 @@ export class Wheel {
         if (!this.hinted.has(p.entity.id)) {
           this.hinted.add(p.entity.id);
           // Face the road once on entry, even when approaching from the nose.
-          if (car.parked) {
-            try {
-              p.entity.setRotation({ x: 5, y: car.yaw });
-            } catch (e) {
-              warn("facing the parked car forward", e);
-            }
+          try {
+            p.entity.setRotation({ x: 5, y: car.yaw });
+          } catch (e) {
+            warn("facing the car forward", e);
           }
           this.say(p.entity, "§7Move forward to drive, sneak to get out");
         }
@@ -237,7 +235,7 @@ export class Wheel {
     let hit = this.probe(car, kind, to, yaw, v, players, leading);
     if (!hit && av >= R.sweep_from) {
       // At least the midpoint, with extra samples for fast cars on large-scale roads.
-      const steps = Math.max(2, Math.ceil(Math.abs(v) / R.sweep_step));
+      const steps = Math.max(2, Math.ceil((Math.abs(v) - 1e-9) / R.sweep_step));
       for (let i = 1; i < steps && !hit; i++) {
         const mid = ahead(car, yaw, v * i / steps);
         hit = this.probe(car, kind, mid, yaw, v, players, this.ground(ahead(mid, yaw, axle), car.y));
@@ -281,16 +279,19 @@ export class Wheel {
       if (y <= gt) car.fall = 0;
     }
     // Nose up or down with the ground, eased in.
-    const pitch = (car.pitch ?? 0) + (-Math.atan2(dh, 2 * kind[2]) * DEG - (car.pitch ?? 0)) / 3;
+    const previous = car.pitch ?? 0;
+    const target = dh === 0 ? 0 : -Math.atan2(dh, 2 * kind[2]) * DEG;
+    // Let a stopped car finish settling on a slope, then stop sending updates.
+    const pitch = Math.abs(target - previous) < 0.02 ? target : previous + (target - previous) / 3;
     car.pitch = pitch;
     const moved = at.x !== car.x || at.z !== car.z || y !== car.y || yaw !== car.yaw;
     car.x = at.x;
     car.y = y;
     car.z = at.z;
     car.yaw = yaw;
-    if (moved) {
+    if (moved || pitch !== previous) {
       car.e.teleport(raised(car), { rotation: { x: pitch, y: yaw } });
-      this.cars.reindex(car);
+      if (moved) this.cars.reindex(car);
     }
     // Brake lights while braking and standing, and the wheels by the speed.
     const brake = v === 0 || (k.b && was > 0) || (k.f && was < 0) || k.hand;
@@ -312,7 +313,9 @@ export class Wheel {
     car.hint = (car.hint ?? 0) - 1;
     if (this.ticks % 4 !== 0) return;
     if (car.hint > 0) {
-      this.say(driver, "§7Forward gas, back brake and reverse, left and right steer, jump handbrake, sneak get out");
+      this.say(driver, car.hint >= this.rules.hint * 10
+        ? "§fForward§7 Gas   §fBack§7 Brake / reverse   §fLeft / right§7 Steer"
+        : "§fJump§7 Handbrake   §fSneak§7 Exit");
       return;
     }
     const kmh = Math.round(Math.abs(v) * this.rules.kmh);
@@ -389,6 +392,16 @@ export class Wheel {
         if (Math.hypot(l.x - spot.x, l.z - spot.z) <= this.rules.person && Math.abs(l.y - car.y) < 2.5) {
           return { what: 2 };
         }
+      }
+    }
+    // A one-block post can fit between the middle and a wide bumper's corner.
+    // Only check the ground here, without repeating vehicle or player searches.
+    const step = this.rules.sweep_step;
+    for (let offset = step; offset < kind[1]; offset += step) {
+      const k = offset / kind[1];
+      if (this.ground({ x: end.x + side.x * k, y: car.y, z: end.z + side.z * k }, car.y) === undefined ||
+          this.ground({ x: end.x - side.x * k, y: car.y, z: end.z - side.z * k }, car.y) === undefined) {
+        return { what: 1 };
       }
     }
     return undefined;

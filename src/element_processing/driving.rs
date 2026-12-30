@@ -38,8 +38,10 @@ const SLIDE_MPS: f64 = 4.0;
 const KNOCK_MPS: f64 = 2.0;
 /// Above this speed, in ten-thousandths of a block a tick, the way is checked half way too.
 const SWEEP_FROM: i32 = 4000;
-/// Keep successive bumper probes less than a block apart even at the largest world scale.
-const SWEEP_STEP: i32 = 9500;
+/// Along and across the bumper sweep, in ten-thousandths of a block.
+/// A 0.70 × 0.70 grid has a diagonal shorter than one block. Larger gaps
+/// let the centre of a one-block post pass between probes on a diagonal.
+const SWEEP_STEP: i32 = 7000;
 /// Up a step, in thousandths of a block a tick, and gravity in thousandths a tick squared.
 const CLIMB: i32 = 250;
 const GRAVITY: i32 = 80;
@@ -82,6 +84,17 @@ pub struct Body {
     pub length: f64,
     pub width: f64,
     pub radius: f64,
+}
+
+/// Render the player's own key bindings, including a remapped perspective key.
+/// Keep each line short enough for the action bar at larger GUI scales.
+fn controls(bindings: &[(&str, &str)]) -> String {
+    let mut parts = Vec::new();
+    for &(key, label) in bindings {
+        parts.push(serde_json::json!({"keybind": format!("key.{key}"), "color": "white"}));
+        parts.push(serde_json::json!({"text": label, "color": "gray"}));
+    }
+    serde_json::Value::Array(parts).to_string()
 }
 
 /// Every file driving adds to the pack, as (path, text), for cars of `kinds` built `size`
@@ -222,8 +235,11 @@ fn functions(kinds: &[Body], size: f64, scale: f64, police: bool) -> Vec<(String
     ));
     out.push(f(
         "hint",
-        "tag @s add arnis.wheel_hint\n\
-         execute on vehicle if entity @s[type=block_display,tag=arnis.car.seat] on passengers run title @s actionbar {\"color\":\"gray\",\"text\":\"W to drive, Shift to get out\"}\n",
+        format!(
+            "tag @s add arnis.wheel_hint\n\
+             execute on vehicle if entity @s[type=block_display,tag=arnis.car.seat] on passengers run title @s actionbar {}\n",
+            controls(&[("forward", " Drive   "), ("togglePerspective", " View   "), ("sneak", " Exit")])
+        ),
     ));
     out.push(f(
         "take",
@@ -359,27 +375,32 @@ fn functions(kinds: &[Body], size: f64, scale: f64, police: bool) -> Vec<(String
     ));
     // Keep the tuned constants local to each throttle function. A race car
     // and a normal car can be driven by two players on the same tick.
-    let gas_function = |prefix: &str| {
+    let gas_function = |prefix: &str, top: &str| {
         format!(
             "# Rolling back, W brakes first.\n\
          scoreboard players operation #d arnis.car = #{prefix}_brake arnis.car\n\
          execute if score #v arnis.car matches ..-1 run return run function arnis:cars/wheel/slow\n\
          # Strong from a standstill, fading towards top speed.\n\
-         scoreboard players operation #a arnis.car = #{prefix}_top arnis.car\n\
+         scoreboard players operation #a arnis.car = #{top} arnis.car\n\
          scoreboard players operation #a arnis.car -= #v arnis.car\n\
          scoreboard players operation #a arnis.car *= #{prefix}_gas arnis.car\n\
-         scoreboard players operation #a arnis.car /= #{prefix}_top arnis.car\n\
+         scoreboard players operation #a arnis.car /= #{top} arnis.car\n\
          scoreboard players operation #a arnis.car > #{prefix}_gas_min arnis.car\n\
          scoreboard players operation #v arnis.car += #a arnis.car\n\
-         scoreboard players operation #v arnis.car < #{prefix}_top arnis.car\n"
+         scoreboard players operation #v arnis.car < #{top} arnis.car\n"
         )
     };
     out.push(f(
         "gas",
         String::from("execute if entity @s[tag=arnis.car.race] run return run function arnis:cars/wheel/race_gas\n")
-            + &gas_function("w"),
+            + chase("execute if entity @s[tag=arnis.police] run return run function arnis:cars/wheel/police_gas\n")
+            + &gas_function("w", "w_top"),
     ));
-    out.push(f("race_gas", gas_function("w_race")));
+    out.push(f("race_gas", gas_function("w_race", "w_race_top")));
+    if police {
+        // Same engine as the traffic, with the pursuit controller's higher speed limit.
+        out.push(f("police_gas", gas_function("w", "w_ptop")));
+    }
     out.push(f(
         "back",
         "# Going forward, S brakes first. Standing, it reverses, slowly.\n\
@@ -485,6 +506,7 @@ fn functions(kinds: &[Body], size: f64, scale: f64, police: bool) -> Vec<(String
          execute store result storage arnis:wheel m.d double 0.0001 run scoreboard players get #v arnis.car\n\
          execute store result storage arnis:wheel m.h double 0.00005 run scoreboard players get #v arnis.car\n\
          data modify storage arnis:wheel m merge from entity @s data.wg\n\
+         execute store result score #half_width arnis.car run data get storage arnis:wheel m.w 10000\n\
          execute store result score #y arnis.car run data get entity @s Pos[1] 1000\n\
          scoreboard players operation #y0 arnis.car = #y arnis.car\n\
          scoreboard players operation #y0 arnis.car /= #1000 arnis\n\
@@ -506,9 +528,10 @@ fn functions(kinds: &[Body], size: f64, scale: f64, police: bool) -> Vec<(String
          function arnis:cars/wheel/carry\n",
     ));
     // Work outwards from the midpoint in either direction. A pair of extra probes covers
-    // another 1.9 blocks per tick. Three pairs cover a race car at 3:1.
+    // another 1.4 blocks per tick. Four pairs cover a race car at 3:1.
     let mut sweep = String::from("function arnis:cars/wheel/ends with storage arnis:wheel m\n");
-    for offset in [SWEEP_STEP, 2 * SWEEP_STEP, 3 * SWEEP_STEP] {
+    for pair in 1..=4 {
+        let offset = pair * SWEEP_STEP;
         let _ = writeln!(
             sweep,
             "execute if score #av arnis.car matches ..{} run return 0",
@@ -554,18 +577,39 @@ fn functions(kinds: &[Body], size: f64, scale: f64, police: bool) -> Vec<(String
         "$execute if score #v arnis.car matches 1.. positioned ^ ^ ^$(l) run function arnis:cars/wheel/edge with storage arnis:wheel m\n\
          $execute if score #v arnis.car matches ..-1 positioned ^ ^ ^-$(l) run function arnis:cars/wheel/edge with storage arnis:wheel m\n",
     ));
-    out.push(f(
-        "edge",
+    let mut edge = String::from(
         "# Run at the middle of a bumper: there and at both its corners.\n\
          function arnis:cars/wheel/corner\n\
          $execute positioned ^$(w) ^ ^ run function arnis:cars/wheel/corner\n\
          $execute positioned ^-$(w) ^ ^ run function arnis:cars/wheel/corner\n",
-    ));
+    );
+    // At small scales a car from an ordinary parking bay still has its 1:1 width.
+    let widest = kinds
+        .iter()
+        .map(|body| body.width / 2.0 * size.max(1.0) * PROBE_ACROSS)
+        .fold(0.0, f64::max);
+    let mut limit = SWEEP_STEP;
+    while f64::from(limit) < widest * SPEED_UNIT {
+        let _ = writeln!(
+            edge,
+            "execute if score #half_width arnis.car matches ..{limit} run return 0"
+        );
+        let offset = f64::from(limit) / SPEED_UNIT;
+        limit += SWEEP_STEP;
+        for side in [-offset, offset] {
+            let _ = writeln!(
+                edge,
+                "execute if score #hit arnis.car matches 0 positioned ^{side:.2} ^ ^ run function arnis:cars/wheel/obstacle"
+            );
+        }
+    }
+    out.push(f("edge", edge));
+    let obstacle = "function arnis:cars/wheel/column\n\
+                    execute if score #g arnis.car matches 2147483647 run scoreboard players set #hit arnis.car 1\n";
+    out.push(f("obstacle", obstacle));
     out.push(f(
         "corner",
-        "function arnis:cars/wheel/column\n\
-         execute if score #g arnis.car matches 2147483647 run scoreboard players set #hit arnis.car 1\n\
-         execute if score #hit arnis.car matches 0 run function arnis:cars/wheel/ahead\n",
+        format!("{obstacle}execute if score #hit arnis.car matches 0 run function arnis:cars/wheel/ahead\n"),
     ));
     // At small scales an ordinary bay car is larger than the traffic. Include
     // it in both proximity searches, then use its own unscaled circle tests.
@@ -721,29 +765,28 @@ fn functions(kinds: &[Body], size: f64, scale: f64, police: bool) -> Vec<(String
         "playsound minecraft:block.note_block.bit neutral @a ~ ~1 ~ 1.5 0.71\n\
          playsound minecraft:block.note_block.bit neutral @a ~ ~1 ~ 1.5 0.89\n",
     ));
-    let speedo = String::from(
+    let mut speedo = format!(
         "scoreboard players set @s arnis.wh 0\n\
          scoreboard players operation #kmh arnis.car = #av arnis.car\n\
          scoreboard players operation #kmh arnis.car *= #w_kmh arnis.car\n\
          scoreboard players operation #kmh arnis.car /= #1e7 arnis.car\n\
-         # The keys first, for a few seconds.\n\
          execute if score @s arnis.wt matches 1.. run scoreboard players remove @s arnis.wt 4\n\
-         execute if score @s arnis.wt matches 1.. run return run title @a[tag=arnis.at_wheel] actionbar {\"color\":\"gray\",\"text\":\"W gas, S brake and reverse, A D steer, Space handbrake, Ctrl horn, Shift get out\"}\n\
-         execute if score #v arnis.car matches 0.. run title @a[tag=arnis.at_wheel] actionbar [{\"color\":\"white\",\"score\":{\"name\":\"#kmh\",\"objective\":\"arnis.car\"}},{\"color\":\"gray\",\"text\":\" km/h\"}]\n\
-         execute if score #v arnis.car matches ..-1 run title @a[tag=arnis.at_wheel] actionbar [{\"color\":\"gold\",\"text\":\"R  \"},{\"color\":\"white\",\"score\":{\"name\":\"#kmh\",\"objective\":\"arnis.car\"}},{\"color\":\"gray\",\"text\":\" km/h\"}]\n",
+         execute if score @s arnis.wt matches {second_half}.. run return run title @a[tag=arnis.at_wheel] actionbar {motion}\n\
+         execute if score @s arnis.wt matches 1.. run return run title @a[tag=arnis.at_wheel] actionbar {extras}\n",
+        second_half = HINT_SECONDS * 20 / 2,
+        motion = controls(&[("forward", " Gas   "), ("back", " Brake / reverse   "), ("left", " "), ("right", " Steer")]),
+        extras = controls(&[("jump", " Handbrake   "), ("sprint", " Horn   "), ("togglePerspective", " View")]),
     );
     // With the chase on, its speedometer shows the stars too.
-    let speedo = if police {
-        let cut = speedo
-            .find("execute if score #v arnis.car matches 0..")
-            .expect("the speedometer shows the speed");
-        format!(
-            "{}execute as @a[tag=arnis.at_wheel] run function arnis:cars/police/speedo\n",
-            &speedo[..cut]
-        )
-    } else {
+    if police {
         speedo
-    };
+            .push_str("execute as @a[tag=arnis.at_wheel] run function arnis:cars/police/speedo\n");
+    } else {
+        speedo.push_str(
+            "execute if score #v arnis.car matches 0.. run title @a[tag=arnis.at_wheel] actionbar [{\"color\":\"white\",\"score\":{\"name\":\"#kmh\",\"objective\":\"arnis.car\"}},{\"color\":\"gray\",\"text\":\" km/h\"}]\n\
+             execute if score #v arnis.car matches ..-1 run title @a[tag=arnis.at_wheel] actionbar [{\"color\":\"gold\",\"text\":\"R  \"},{\"color\":\"white\",\"score\":{\"name\":\"#kmh\",\"objective\":\"arnis.car\"}},{\"color\":\"gray\",\"text\":\" km/h\"}]\n",
+        );
+    }
     out.push(f("speedo", speedo));
     out.push(f(
         "leave",
@@ -1134,6 +1177,31 @@ mod tests {
     }
 
     #[test]
+    fn pursuit_throttle_keeps_the_police_limit_separate_from_drivers() {
+        let files = pack_files(&kinds(), 1.0, 1.0, true);
+        let gas = file(&files, "gas");
+        assert!(gas.contains(
+            "if entity @s[tag=arnis.police] run return run function arnis:cars/wheel/police_gas"
+        ));
+        let police = file(&files, "police_gas");
+        // The falloff, divisor and final clamp must all use the same top speed.
+        for (text, top) in [
+            (gas, "#w_top"),
+            (police, "#w_ptop"),
+            (file(&files, "race_gas"), "#w_race_top"),
+        ] {
+            assert_eq!(text.matches(top).count(), 3);
+        }
+        assert!(police.contains("#w_gas ") && !police.contains("#w_race"));
+        let without = pack_files(&kinds(), 1.0, 1.0, false);
+        assert!(!without
+            .iter()
+            .any(|(path, text)| path.contains("police_gas")
+                || text.contains("police_gas")
+                || text.contains("#w_ptop")));
+    }
+
+    #[test]
     fn small_bedrock_worlds_keep_the_rendered_collision_size_and_scaled_speed() {
         let minimum = bedrock_rules(0.4);
         assert_eq!(minimum["body_r"], BODY.1 * 0.4);
@@ -1208,6 +1276,55 @@ mod tests {
     }
 
     #[test]
+    fn a_wide_bumper_checks_for_posts_without_more_entity_searches() {
+        let files = pack_files(&kinds(), 3.0, 3.0, true);
+        assert!(file(&files, "go")
+            .contains("#half_width arnis.car run data get storage arnis:wheel m.w 10000"));
+        let edge = file(&files, "edge");
+        assert_eq!(
+            edge.matches("run function arnis:cars/wheel/corner").count(),
+            2
+        );
+        assert!(!file(&files, "obstacle").contains("wheel/ahead"));
+        assert_eq!(bedrock_rules(3.0)["sweep_step"], 0.7);
+        // The widest bus is 2.5 m, at up to three blocks per metre. Check
+        // each milliblock, including the cutoffs and full-size parked cars.
+        let max = (2.5_f64 * 3.0 / 2.0 * PROBE_ACROSS * 1000.0).round() as i32;
+        for half in 1..=max {
+            let w = f64::from(half) / 1000.0;
+            let mut probes = vec![-w, 0.0, w];
+            for line in edge.lines() {
+                if let Some((_, limit)) = line.split_once("#half_width arnis.car matches ..") {
+                    if half * 10
+                        <= limit
+                            .split_whitespace()
+                            .next()
+                            .unwrap()
+                            .parse::<i32>()
+                            .unwrap()
+                    {
+                        break;
+                    }
+                }
+                if line.ends_with("/obstacle") {
+                    let (_, at) = line.split_once("positioned ^").unwrap();
+                    probes.push(at.split_whitespace().next().unwrap().parse().unwrap());
+                }
+            }
+            probes.sort_by(f64::total_cmp);
+            assert_eq!(
+                probes.len(),
+                3 + 2 * ((half - 1) * 10 / SWEEP_STEP) as usize
+            );
+            assert_eq!((probes[0], probes[probes.len() - 1]), (-w, w));
+            assert!(
+                probes.windows(2).all(|p| p[1] - p[0] <= 0.70001),
+                "{probes:?}"
+            );
+        }
+    }
+
+    #[test]
     fn a_fast_bumper_cannot_skip_a_block_between_probes() {
         let files = pack_files(&kinds(), 3.0, 3.0, true);
         assert!(file(&files, "move")
@@ -1215,7 +1332,9 @@ mod tests {
         let sweep = file(&files, "sweep");
         // Read the generated offsets, including at the transitions to additional probes.
         let race = f64::from(speed(RACE_TOP_MPS, 3.0)) / SPEED_UNIT;
-        for v in [0.4, 1.9, 1.9001, 3.8, 3.8001, 4.05, 4.65, 5.7, 5.7001, race] {
+        for v in [
+            0.4, 1.35, 1.4, 1.4001, 2.8, 2.8001, 4.05, 4.2, 4.2001, 4.65, 5.6, 5.6001, race,
+        ] {
             let mut probes = vec![0.0, v / 2.0, v];
             for line in sweep.lines() {
                 if let Some((_, limit)) = line.split_once("#av arnis.car matches ..") {
@@ -1237,7 +1356,7 @@ mod tests {
             }
             probes.sort_by(f64::total_cmp);
             assert!(
-                probes.windows(2).all(|p| p[1] - p[0] <= 0.95001),
+                probes.windows(2).all(|p| p[1] - p[0] <= 0.70001),
                 "{probes:?}"
             );
         }
@@ -1358,6 +1477,42 @@ mod tests {
             pack_files(&kinds(), 1.0, 1.0, false).into_iter().collect();
         // Without it, nothing calls the chase's functions, which are not in the pack then.
         assert!(!without.values().any(|t| t.contains("arnis:cars/police/")));
+    }
+
+    #[test]
+    fn controls_show_the_drivers_own_keys_with_or_without_the_chase() {
+        for chase in [false, true] {
+            let files = pack_files(&kinds(), 1.0, 1.0, chase);
+            let mut hints = Vec::new();
+            for name in ["hint", "speedo"] {
+                for line in file(&files, name).lines() {
+                    let Some((_, text)) = line.split_once(" actionbar ") else {
+                        continue;
+                    };
+                    let parts: Vec<serde_json::Value> = serde_json::from_str(text).unwrap();
+                    let keys: Vec<String> = parts
+                        .iter()
+                        .filter_map(|p| p.get("keybind")?.as_str().map(String::from))
+                        .collect();
+                    if !keys.is_empty() {
+                        hints.push(keys);
+                    }
+                }
+            }
+            assert_eq!(hints.len(), 3);
+            assert_eq!(
+                hints[0],
+                ["key.forward", "key.togglePerspective", "key.sneak"]
+            );
+            assert_eq!(
+                hints[1],
+                ["key.forward", "key.back", "key.left", "key.right"]
+            );
+            assert_eq!(
+                hints[2],
+                ["key.jump", "key.sprint", "key.togglePerspective"]
+            );
+        }
     }
 
     #[test]
