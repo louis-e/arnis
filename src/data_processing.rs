@@ -2543,6 +2543,12 @@ pub fn generate_world_with_options(
         crate::element_processing::stadiums::prescan(&elements, args, &taken)
     };
     let stadium_suppressed = stadiums.suppressed();
+    let pitch_levels =
+        (one_world.is_none() && args.mode == GenerationMode::GeoTerrain).then(|| {
+            stadiums.pitch_levels(&editor, |x, z| {
+                road_mask.contains(x, z) || rail_mask.contains(x, z)
+            })
+        });
     let ground_skylights = Arc::new(if ground_skylights.is_empty() {
         Default::default()
     } else {
@@ -2922,6 +2928,9 @@ pub fn generate_world_with_options(
                 tile_bounds.max_z - 1,
             );
             tile_editor.set_stations(Arc::clone(&stations));
+            if let Some(levels) = &pitch_levels {
+                levels.register(&mut tile_editor);
+            }
             stations.register_levels(&mut tile_editor);
 
             let mut tile_rail_tunnel_points: Vec<railways::RailTunnelPoint> = Vec::new();
@@ -3346,6 +3355,9 @@ pub fn generate_world_with_options(
         drop(elements);
     } else {
         // Small area: sequential processing along the original code path.
+        if let Some(levels) = &pitch_levels {
+            levels.register(&mut editor);
+        }
         stations.register_levels(&mut editor);
         let elements_count: usize = elements.len();
         // A way's flood fill is read by the way itself and by every relation
