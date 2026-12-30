@@ -830,7 +830,7 @@ fn lay_relief(
         let plan = std::panic::catch_unwind(|| Plan::new(read, &floats, &nodes, ring))
             .map_err(|_| "it could not be laid here".to_string())??;
         if let Some(ground) = ground {
-            plan.ground_holds(ground)?;
+            plan.ground_holds(ground, args.scale)?;
         }
         Ok((ring_id, plan))
     };
