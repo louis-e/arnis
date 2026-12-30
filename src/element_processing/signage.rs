@@ -1066,7 +1066,7 @@ pub fn build_context(
     for post in intersections.values() {
         for blade in &post.blades {
             keys.insert(DecalKey::text(
-                TextStyle::StreetName(region.blade_style()),
+                TextStyle::StreetName(region),
                 &blade.name,
                 1,
             ));
@@ -1946,11 +1946,11 @@ fn place_street_name_post(
 ) {
     // Two perpendicular streets share a row. A third name, or two streets
     // running on the same axis, need another row on the post.
-    let style = ctx.region.blade_style();
+    let style = TextStyle::StreetName(ctx.region);
     let mut signs = Vec::with_capacity(post.blades.len());
     let (mut x_rows, mut z_rows) = (0, 0);
     for blade in &post.blades {
-        let key = DecalKey::text(TextStyle::StreetName(style), &blade.name, 1);
+        let key = DecalKey::text(style, &blade.name, 1);
         if !ctx.has(&key) {
             continue;
         }
@@ -2919,7 +2919,7 @@ mod tests {
         keys.insert(DecalKey::text(TextStyle::HouseNumber, "12a", 1));
         keys.insert(DecalKey::Traffic(TrafficSign::Stop));
         keys.insert(DecalKey::text(
-            TextStyle::StreetName(crate::decals::region::BladeStyle::Blue),
+            TextStyle::StreetName(SignRegion::Germanic),
             "Hauptstraße",
             1,
         ));
@@ -3248,7 +3248,7 @@ mod tests {
     #[test]
     fn street_names_move_together_to_a_corner_with_room_for_every_face() {
         let area = XZBBox::rect_from_xz_lengths(40.0, 40.0).unwrap();
-        let style = TextStyle::StreetName(SignRegion::Germanic.blade_style());
+        let style = TextStyle::StreetName(SignRegion::Germanic);
         for (x, z, names, obstacle) in [
             // Only the west frame is blocked, the post itself fits.
             (16, 16, 2, Some((12, 3, 13))),

@@ -205,19 +205,19 @@ mod tests {
     #[test]
     #[ignore]
     fn dump_preview_sheet() {
-        use crate::decals::region::BladeStyle;
+        use crate::decals::region::SignRegion;
         use crate::decals::registry::{ShieldStyle, SpeedStyle};
         let Ok(path) = std::env::var("ARNIS_DECAL_PREVIEW") else {
             return;
         };
         let blade =
-            |style: BladeStyle, name: &str| DecalKey::text(TextStyle::StreetName(style), name, 1);
+            |region: SignRegion, name: &str| DecalKey::text(TextStyle::StreetName(region), name, 1);
         let keys = vec![
-            blade(BladeStyle::Blue, "Hauptstraße"),
-            blade(BladeStyle::Blue, "Ringstr."),
-            blade(BladeStyle::Green, "W Washington Blvd"),
-            blade(BladeStyle::Green, "Main St"),
-            blade(BladeStyle::White, "Baker Street"),
+            blade(SignRegion::Germanic, "Hauptstraße"),
+            blade(SignRegion::Germanic, "Ringstr."),
+            blade(SignRegion::NorthAmerica, "Southeast Hawthorne Boulevard"),
+            blade(SignRegion::NorthAmerica, "Main St"),
+            blade(SignRegion::UkIreland, "Baker Street"),
             DecalKey::text(TextStyle::HouseNumber, "12a", 1),
             DecalKey::text(TextStyle::Fascia, "Bäckerei Müller", 2),
             DecalKey::text(TextStyle::Fascia, "Café Extrablatt", 2),

@@ -1,7 +1,7 @@
 //! A `DecalKey` describes one image. The registry gives each distinct key a block of
 //! consecutive map ids before placement, so tile threads only read it and ids are stable.
 
-use super::region::BladeStyle;
+use super::region::SignRegion;
 use std::collections::{BTreeSet, HashMap};
 
 /// Look of a rendered text sign.
@@ -9,8 +9,8 @@ use std::collections::{BTreeSet, HashMap};
 pub enum TextStyle {
     /// Shop fascia: dark strip with light lettering.
     Fascia,
-    /// Street name blade.
-    StreetName(BladeStyle),
+    /// Street name blade, including regional lettering conventions.
+    StreetName(SignRegion),
     /// Small house number plate.
     HouseNumber,
     /// Platform / station name board.
