@@ -1049,23 +1049,7 @@ fn run_generation_cli(mut args: Args, asked_mob_spawning: args::MobSpawning) {
     bench.reset();
 
     if args.prewarm {
-        // 3D models download in their prescan, so it runs here to fetch them.
-        if args.use_3d && !skip_objects {
-            let (elements, ..) = osm_parser::parse_osm_data(
-                raw_data,
-                effective_bbox,
-                args.debug,
-                &projection::ProjectionSpec::from_args(&args),
-            );
-            models_3d::entries::prewarm(&elements, &args);
-            models_3d::Models3dPipeline::prescan(
-                &elements,
-                &args,
-                &Default::default(),
-                &Default::default(),
-                effective_bbox,
-            );
-        }
+        models_3d::Models3dPipeline::prewarm(raw_data, effective_bbox, &args);
         let uncached = net::uncached();
         if !uncached.is_empty() {
             eprintln!(

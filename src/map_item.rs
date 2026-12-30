@@ -26,6 +26,13 @@ static BRANDING_MAP_PNG: &[u8] = include_bytes!("../assets/branding/arnismc_map.
 // 1.21.4, the format these maps are written in. A newer world upgrades them on load.
 const MAP_FORMAT_DATA_VERSION: i32 = 4189;
 
+fn map_file_name(layout: WorldLayout, map_id: i32) -> String {
+    match layout {
+        WorldLayout::Legacy => format!("map_{map_id}.dat"),
+        WorldLayout::Dimensions => format!("{map_id}.dat"),
+    }
+}
+
 /// A world's map folder, in the layout the world is in.
 struct MapStore {
     dir: PathBuf,
@@ -54,10 +61,7 @@ impl MapStore {
     }
 
     fn map_path(&self, map_id: i32) -> PathBuf {
-        self.dir.join(match self.layout {
-            WorldLayout::Legacy => format!("map_{map_id}.dat"),
-            WorldLayout::Dimensions => format!("{map_id}.dat"),
-        })
+        self.dir.join(map_file_name(self.layout, map_id))
     }
 
     fn write_map(&self, map_id: i32, map_dat: &Value) -> Result<(), String> {
@@ -556,21 +560,31 @@ pub fn repaint_job_map(world_path: &Path) -> Result<Option<i32>, String> {
     redraw(world_path, false)
 }
 
+/// The map Stitch Map Item can repaint. Reading a world's settings must not
+/// create its maps folder, so this check does not open a writable map store.
+pub(crate) fn existing_map_id(
+    world_path: &Path,
+    manifest: &crate::one_world::Manifest,
+    layout: WorldLayout,
+) -> Option<i32> {
+    // A world from before the id was recorded: its map is the first one Arnis numbers.
+    let id = manifest
+        .map_id
+        .or_else(|| hotbar_map_id(world_path).filter(|&id| id == FIRST_MAP_ID))?;
+    let path = layout.maps_dir(world_path).join(map_file_name(layout, id));
+    matches!(read_gzip_nbt(&path),
+        Ok(Value::Compound(root)) if matches!(root.get("data"),
+            Some(Value::Compound(d)) if d.get("locked") == Some(&Value::Byte(1))))
+    .then_some(id)
+}
+
 /// `redraw_one_world_map` under a lock already held; adds the map only when `add`.
 fn redraw(world_path: &Path, add: bool) -> Result<Option<i32>, String> {
     let manifest = crate::one_world::Manifest::load(world_path)?
         .ok_or_else(|| format!("{} is not a One World.", world_path.display()))?;
     let ext = manifest.extent().ok_or("the One World has no areas yet")?;
     let store = MapStore::open(world_path)?;
-    // A world from before the id was recorded: its map is the first one Arnis numbers.
-    let own = manifest
-        .map_id
-        .or_else(|| hotbar_map_id(world_path).filter(|&id| id == FIRST_MAP_ID));
-    let existing = own.filter(|&id| {
-        matches!(read_gzip_nbt(&store.map_path(id)),
-            Ok(Value::Compound(root)) if matches!(root.get("data"),
-                Some(Value::Compound(d)) if d.get("locked") == Some(&Value::Byte(1))))
-    });
+    let existing = existing_map_id(world_path, &manifest, store.layout);
     if existing.is_none() && !add {
         return Ok(None);
     }

@@ -20,6 +20,12 @@ assert.deepStrictEqual(sent.at(-1), { type: 'setBbox', bounds });
 assert.deepStrictEqual([el('meld-workers-select').value, el('meld-margin-input').value, changes.length], ['', '0', 0]);
 assert.strictEqual(el('progress-info').textContent, '', 'nothing to say');
 
+// Live can select an area, but it does not use or change cell settings.
+el('meld-workers-select').disabled = true;
+assert.deepStrictEqual(selectWithRing(bounds, true, true), []);
+assert.equal(changes.length, 0);
+el('meld-workers-select').disabled = false;
+
 // One World on: Parallel cells and the margin are set, and the status line names them.
 assert.deepStrictEqual(selectWithRing(bounds, true), ['Parallel cells', 'Margin Regions']);
 assert.deepStrictEqual([el('meld-workers-select').value, el('meld-margin-input').value], ['auto', '1']);
@@ -35,5 +41,14 @@ window.localization = { settings_changed: 'Geänderte Einstellungen: {list}', me
 el('meld-skip-built-toggle').checked = false;
 selectWithRing(bounds, true, true);
 assert.strictEqual(el('progress-info').textContent, 'Geänderte Einstellungen: Gebaute Zellen überspringen');
+// An empty number field also means zero when the CLI receives no --margin-regions.
+el('meld-margin-input').value = '';
+assert.deepStrictEqual(selectWithRing(bounds, true, true), ['Margin Regions']);
+assert.equal(el('meld-margin-input').value, '1');
+el('meld-workers-select').value = '';
+el('meld-margin-input').disabled = true;
+el('meld-margin-input').value = '3';
+selectWithRing(bounds, true, true);
+assert.equal(el('meld-margin-input').value, '3', 'Expand keeps a larger saved margin as it enables cells');
 console.log('select-ring: ok');
 process.exit(0);

@@ -44,11 +44,7 @@ impl DataPlan {
 
 /// Whether a run of `bbox` reads everything from disk, what the plan leaves out too.
 pub fn on_disk(root: &Path, args: &Args, bbox: LLBBox) -> bool {
-    let mut read = plan(root, args, bbox);
-    // Terrain only reads the map too, for its water and nature.
-    if args.skip_objects() && !args.skip_osm() {
-        push_osm(&mut read, root, args, bbox);
-    }
+    let read = plan(root, args, bbox);
     let canopy = args.canopy_height && args.body.is_earth();
     read.on_disk()
         && (!canopy || {
@@ -235,7 +231,8 @@ pub fn plan(root: &Path, args: &Args, bbox: LLBBox) -> DataPlan {
         free_bytes: free_bytes(root),
         ..DataPlan::default()
     };
-    if !args.skip_objects() {
+    // Terrain only still loads OSM for water and nature.
+    if !args.skip_osm() {
         push_osm(&mut out, root, args, bbox);
     }
     if let Some(files) = elevation_files(root, args, &bbox) {
@@ -281,7 +278,7 @@ pub fn plan(root: &Path, args: &Args, bbox: LLBBox) -> DataPlan {
             });
         }
     }
-    if args.overture && !args.skip_objects() {
+    if args.overture && args.buildings && !args.skip_objects() {
         let files = crate::overture::tile_cache_files(root, &bbox);
         out.items
             .push(count("overture", files, TYPICAL_OVERTURE_TILE));
@@ -428,10 +425,21 @@ mod tests {
 
         // Cached bytes are the files' own sizes.
         assert_eq!(item(&partly, "elevation").cached_bytes, 1000);
+    }
 
-        // Terrain-only builds no objects, so OSM is not part of the plan.
-        let terrain_only = plan(root, &args(&["--mode=terrain-only"]), bbox);
-        assert!(terrain_only.items.iter().all(|i| i.source != "osm"));
+    #[test]
+    fn planned_map_sources_follow_the_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let bbox = LLBBox::from_str(BBOX).unwrap();
+        let sources = |options: &[&str]| {
+            let p = plan(dir.path(), &args(options), bbox);
+            let has = |source| p.items.iter().any(|i| i.source == source);
+            (has("osm"), has("overture"))
+        };
+        assert_eq!(sources(&[]), (true, true));
+        assert_eq!(sources(&["--mode=terrain-only"]), (true, false));
+        assert_eq!(sources(&["--no-buildings"]), (true, false));
+        assert_eq!(sources(&["--scale=0.2"]), (false, false));
     }
 
     #[test]

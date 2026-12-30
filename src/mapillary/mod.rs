@@ -898,7 +898,11 @@ impl FacadeJob {
     /// folder names, which is why clearing here is safe.
     pub fn start(args: &Args, llbbox: LLBBox) -> Self {
         credits::reset();
-        if args.skip_objects() || args.mapillary_probe || !args.mapillary_pipeline_on() {
+        if args.offline
+            || args.skip_objects()
+            || args.mapillary_probe
+            || !args.mapillary_pipeline_on()
+        {
             return Self::default();
         }
         let Some(mut cfg) = pipeline_config(args, llbbox) else {

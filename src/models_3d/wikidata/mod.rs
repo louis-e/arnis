@@ -22,7 +22,7 @@ pub(crate) fn has_model(qid: &str) -> bool {
 
 /// Bundled models in a raw OSM fetch with a known height, for the terrain fit.
 /// Ways stand at the mean of their nodes; relations are left out.
-pub fn tall_models_in(data: &OsmData) -> Vec<TallModel> {
+pub fn tall_models_in(data: &OsmData, buildings: bool) -> Vec<TallModel> {
     let mut nodes: Vec<(f64, f64, f64)> = Vec::new();
     let mut ways: Vec<(&[u64], f64)> = Vec::new();
     for e in data.elements() {
@@ -32,6 +32,9 @@ pub fn tall_models_in(data: &OsmData) -> Vec<TallModel> {
         let Some(entry) = tags.get("wikidata").and_then(|q| index::lookup(q.trim())) else {
             continue;
         };
+        if !buildings && crate::mode_filter::is_building_element(&e.r#type, tags) {
+            continue;
+        }
         let Some(height_m) = entry
             .height_m
             .or_else(|| tags.get("height").and_then(|h| placement::parse_meters(h)))

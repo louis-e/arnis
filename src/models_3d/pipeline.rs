@@ -3,8 +3,8 @@
 
 use crate::args::Args;
 use crate::coordinate_system::geographic::LLBBox;
-use crate::models_3d::{catalogue, wikidata};
-use crate::osm_parser::ProcessedElement;
+use crate::models_3d::{catalogue, entries, wikidata};
+use crate::osm_parser::{self, OsmData, ProcessedElement};
 use crate::world_editor::WorldEditor;
 use std::collections::HashSet;
 
@@ -15,6 +15,17 @@ pub struct Models3dPipeline {
 }
 
 impl Models3dPipeline {
+    /// Fetch model files for Download Now and --prewarm. Apply the same mode
+    /// filter as generation before asking either model source for a file.
+    pub fn prewarm(raw: OsmData, bbox: LLBBox, args: &Args) {
+        let elements = prewarm_elements(raw, bbox, args);
+        if elements.is_empty() {
+            return;
+        }
+        entries::prewarm(&elements, args);
+        Self::prescan(&elements, args, &HashSet::new(), &HashSet::new(), bbox);
+    }
+
     /// Downloads the models; none takes what a landmark claims or an entry holds.
     pub fn prescan(
         elements: &[ProcessedElement],
@@ -62,6 +73,20 @@ impl Models3dPipeline {
     }
 }
 
+fn prewarm_elements(raw: OsmData, bbox: LLBBox, args: &Args) -> Vec<ProcessedElement> {
+    if !args.use_3d || args.skip_objects() {
+        return Vec::new();
+    }
+    let (mut elements, ..) = osm_parser::parse_osm_data(
+        raw,
+        bbox,
+        args.debug,
+        &crate::projection::ProjectionSpec::from_args(args),
+    );
+    crate::mode_filter::retain_for_mode(&mut elements, args.mode, args.buildings);
+    elements
+}
+
 /// `indices` into the placements of both sources in turn, given how many Wikidata placed, as
 /// each source's own indices.
 fn split_indices(indices: &[usize], wikidata: usize) -> [Vec<usize>; 2] {
@@ -72,6 +97,44 @@ fn split_indices(indices: &[usize], wikidata: usize) -> [Vec<usize>; 2] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn prewarm_only_considers_models_the_run_can_use() {
+        use clap::Parser;
+        let candidates = |extra: &[&str]| {
+            let raw = serde_json::from_str(
+                r#"{"elements": [
+                    {"type":"node","id":1,"lat":48.001,"lon":11.001},
+                    {"type":"node","id":2,"lat":48.001,"lon":11.002},
+                    {"type":"node","id":3,"lat":48.002,"lon":11.002},
+                    {"type":"way","id":4,"nodes":[1,2,3,1],"tags":{"building":"yes","wikidata":"Q35525"}},
+                    {"type":"node","id":5,"lat":48.004,"lon":11.004,"tags":{"historic":"monument","wikidata":"Q9202"}},
+                    {"type":"node","id":6,"lat":48.003,"lon":11.003,"tags":{"building":"yes","wikidata":"Q35525"}}
+                ]}"#,
+            )
+            .unwrap();
+            let mut cmd = vec!["arnis", "--bbox=48,11,48.005,11.005"];
+            cmd.extend_from_slice(extra);
+            let mut args = Args::parse_from(cmd);
+            crate::args::apply_body_defaults(&mut args);
+            let mut ids: Vec<_> = prewarm_elements(raw, args.bbox.unwrap(), &args)
+                .iter()
+                .map(ProcessedElement::id)
+                .collect();
+            ids.sort_unstable();
+            ids
+        };
+        assert_eq!(candidates(&[]), [4, 5, 6]);
+        assert_eq!(candidates(&["--no-buildings"]), [5]);
+        for flag in [
+            "--mode=blueprint",
+            "--mode=terrain-only",
+            "--scale=0.25",
+            "--no-3d",
+        ] {
+            assert!(candidates(&[flag]).is_empty(), "{flag}");
+        }
+    }
 
     #[test]
     fn what_an_entry_holds_is_claimed_and_not_suppressed() {

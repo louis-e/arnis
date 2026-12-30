@@ -149,7 +149,8 @@ function initSelectCards(group) {
   const sync = () => {
     cards.forEach((card) => {
       card.classList.toggle('active', card.dataset.value === select.value);
-      card.disabled = select.disabled;
+      const option = Array.from(select.options).find((o) => o.value === card.dataset.value);
+      card.disabled = select.disabled || !!option?.disabled;
     });
   };
 
@@ -166,6 +167,7 @@ function initSelectCards(group) {
   // setCelestialBody() sets `disabled` from code, which fires no event.
   new MutationObserver(sync).observe(select, {
     attributes: true,
+    subtree: true,
     attributeFilter: ['disabled'],
   });
   sync();

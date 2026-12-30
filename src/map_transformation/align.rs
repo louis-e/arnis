@@ -293,7 +293,9 @@ pub fn measures_before_fetch(args: &Args) -> bool {
         && !args.one_world
         && args.one_world_run.is_none()
         && args.file.is_none()
-        && !args.skip_osm()
+        // Terrain Only loads OSM too, but keeps neither roads nor buildings.
+        && args.body.is_earth()
+        && !args.skip_objects()
         && !args.no_tile_archive
         && !args.osm_tiles_url.is_empty()
 }
@@ -399,7 +401,11 @@ pub fn settle(args: &mut Args, elements: &[ProcessedElement], area: &XZBBox) {
     if args.skip_osm() {
         return no_map(args);
     }
-    let decision = decide(args, || street_alignment(elements, area));
+    let decision = if args.mode.skip_objects() {
+        Decision::not_turned("terrain only has no buildings or streets", "terrain only")
+    } else {
+        decide(args, || street_alignment(elements, area))
+    };
     announce(args, decision);
 }
 
@@ -681,6 +687,22 @@ mod tests {
         let args = aligned_args(&[]);
         let d = raw_decision(&args, &OsmData::empty());
         assert_eq!(d.rotation, 0.0);
+    }
+
+    #[test]
+    fn terrain_only_skips_both_street_votes() {
+        let mut args = aligned_args(&["--mode", "terrain-only"]);
+        assert!(!args.skip_osm());
+        assert!(!measures_before_fetch(&args));
+        let elements = block_row(30.0, 40, 18.0, 12.0, (500.0, 500.0));
+        settle(&mut args, &elements, &everywhere());
+        assert_eq!(args.rotation, 0.0);
+        // Turning off buildings alone leaves roads to vote.
+        assert!(measures_before_fetch(&aligned_args(&["--no-buildings"])));
+        assert!(measures_before_fetch(&aligned_args(&[
+            "--mode",
+            "blueprint"
+        ])));
     }
 
     #[test]

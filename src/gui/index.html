@@ -35,7 +35,7 @@
     // The page's layout before its first paint, so Classic never shows for a moment (main.js applyStoredLayout).
     (function () { try {
       var saved = JSON.parse(localStorage.getItem('arnis-settings') || '{}');
-      var values = saved.values || {};
+      var values = saved.version === 1 && saved.values || {};
       // Everyone starts in Explorer once, also those who had picked Classic by 3.5.0. Picked again, Classic stays.
       if (localStorage.getItem('arnis-explorer-start') === null) {
         if (values['layout-select'] === 'classic') {
@@ -922,7 +922,7 @@
                     <svg class="icon setting-icon" aria-hidden="true"><use href="#i-traffic-light"></use></svg>
                     <span class="setting-text">
                       <span class="setting-heading">
-                        <span data-localize="traffic_lights">Working Traffic Lights</span><span class="tooltip-icon" data-tooltip-key="traffic_lights_tip" data-tooltip="Traffic lights cycle through red, amber and green, with pedestrian and bike lights at crossings. Crossing roads take turns. Java 1.21.1+.">?</span>
+                        <span data-localize="traffic_lights">Working Traffic Lights</span><span class="tooltip-icon" data-tooltip-key="traffic_lights_tip" data-tooltip="Traffic lights cycle through red, amber and green, with pedestrian and bike lights at crossings. Crossing roads take turns. Java 1.20.1+.">?</span>
                       </span>
                       <span class="setting-desc" data-localize="traffic_lights_desc">Traffic lights that actually switch.</span>
                     </span>
@@ -1004,7 +1004,7 @@
                     <svg class="icon setting-icon" aria-hidden="true"><use href="#i-compass"></use></svg>
                     <span class="setting-text">
                       <span class="setting-heading">
-                        <span data-localize="discoveries">Discoveries &amp; Travel</span><span class="tooltip-icon" data-tooltip-key="discoveries_tip" data-tooltip="Adds an advancement tab with the area's landmarks, museums, parks, stations and more, each unlocked when you get there, and an Arnis button in the pause menu to travel to them and see the map credits. Java 1.21.1+; the pause menu needs 1.21.6+, and older versions get the credits in chat.">?</span>
+                        <span data-localize="discoveries">Discoveries &amp; Travel</span><span class="tooltip-icon" data-tooltip-key="discoveries_tip" data-tooltip="Adds an advancement tab with the area's landmarks, museums, parks, stations and more, each unlocked when you get there, and an Arnis button in the pause menu to travel to them and see the map credits. Java 1.20.1+; the pause menu needs 1.21.6+, and older versions get the credits in chat.">?</span>
                       </span>
                       <span class="setting-desc" data-localize="discoveries_desc">Unlock real landmarks by visiting them, and travel there from the pause menu.</span>
                     </span>
@@ -1203,7 +1203,7 @@
                     <svg class="icon setting-icon" aria-hidden="true"><use href="#i-arrow-up"></use></svg>
                     <span class="setting-text">
                       <span class="setting-heading">
-                        <span data-localize="disable_height_limit">Extend build height</span><span class="tooltip-icon" data-tooltip-key="disable_height_limit_tip" data-tooltip="Raises the build height only where the terrain or buildings would not fit, and on Java only as far as they reach. Off compresses tall terrain instead. Java 1.21.1+ and Bedrock 1.21.120+, not for Realms.">?</span>
+                        <span data-localize="disable_height_limit">Extend build height</span><span class="tooltip-icon" data-tooltip-key="disable_height_limit_tip" data-tooltip="Raises the build height only where the terrain or buildings would not fit, and on Java only as far as they reach. Off compresses tall terrain instead. Java 1.20.1+ and Bedrock 1.21.120+, not for Realms.">?</span>
                       </span>
                       <span class="setting-desc" data-localize="disable_height_limit_desc">Raises the height limit when an area needs it. Not for Realms.</span>
                     </span>
@@ -1929,6 +1929,7 @@
                   </label>
                   <div class="settings-control">
                     <input type="text" id="meld-ground-level-input" name="meld-ground-level-input" class="meld-short" placeholder="-62" autocomplete="off" spellcheck="false">
+                    <output id="ground-level-adjustment" for="meld-ground-level-input" hidden></output>
                   </div>
                 </div>
                 <div class="settings-row setting-tile meld-only">
@@ -1936,7 +1937,7 @@
                     <svg class="icon setting-icon" aria-hidden="true"><use href="#i-cave"></use></svg>
                     <span class="setting-text">
                       <span class="setting-heading">
-                        <span data-localize="meld_min_y">Lowest Y</span><span class="tooltip-icon" data-tooltip-key="meld_min_y_tip" data-tooltip="A multiple of 16 from -2032 to -64. Needs Extend build height, a new Java world and no One World. Empty keeps -2032. Java 1.21.1+.">?</span>
+                        <span data-localize="meld_min_y">Lowest Y</span><span class="tooltip-icon" data-tooltip-key="meld_min_y_tip" data-tooltip="A multiple of 16 from -2032 to -64. Needs Extend build height, a new Java world and no One World. Empty keeps -2032. Java 1.20.1+.">?</span>
                       </span>
                       <span class="setting-desc" data-localize="meld_min_y_desc">Bottom of the extended-height world.</span>
                     </span>
@@ -1950,7 +1951,7 @@
                     <svg class="icon setting-icon" aria-hidden="true"><use href="#i-arrow-up"></use></svg>
                     <span class="setting-text">
                       <span class="setting-heading">
-                        <span data-localize="meld_max_y">Highest Y</span><span class="tooltip-icon" data-tooltip-key="meld_max_y_tip" data-tooltip="One less than a multiple of 16, from 319 to 2031. Needs Extend build height, a new Java world and no One World. Empty keeps 2031. Java 1.21.1+.">?</span>
+                        <span data-localize="meld_max_y">Highest Y</span><span class="tooltip-icon" data-tooltip-key="meld_max_y_tip" data-tooltip="One less than a multiple of 16, from 319 to 2031. Needs Extend build height, a new Java world and no One World. Empty keeps 2031. Java 1.20.1+.">?</span>
                       </span>
                       <span class="setting-desc" data-localize="meld_max_y_desc">Top of the extended-height world.</span>
                     </span>

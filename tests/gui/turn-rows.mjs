@@ -53,11 +53,31 @@ assert.ok(main.includes('alignToStreets: !isOneWorldEnabled() && !selectedShapes
 // The plan sends the run's mode, so Align's measured turn is found, and is made again when it arrives.
 assert.ok(main.includes('generationMode: document.getElementById("generation-mode-select").value,'));
 assert.ok(!/terrainEnabled|skipOsmObjects/.test(main), 'no mode rebuilt from switches');
-assert.ok(body('runTurnPreview').includes('request.args.alignToStreets) refreshDataPlan();'));
-const meld = fs.readFileSync(new URL('js/meld-features.js', gui), 'utf8');
-assert.ok(meld.includes("planAgain = () => { if (shown && !prefetching) check(); };"), 'only a plan already on show');
+assert.ok(body('runTurnPreview').includes('request.args.alignToStreets) refreshDataPlan(true);'));
+// data-panel.mjs exercises refreshDataPlan with hidden, shown and downloading panels.
+// The offline cache check depends on all the enabled sources, including AWS and
+// the laser limit. Exercise the request sent to the host with real control IDs.
+const controls = new Set(['lidar-toggle', 'measured-trees-toggle', 'measured-heights-toggle', 'aws-only-elevation-toggle']);
+const context = {
+  selectedBBox: '44 26 45 27', selectedShapes: null, selectedCelestialBody: 'earth',
+  document: { getElementById: (id) => id === 'generation-mode-select' && { value: 'geo-terrain' } },
+  effectiveScale: () => 1.25, currentTurn: () => ({ angle: -42.37, align: false }), isOneWorldEnabled: () => false,
+  enabledToggle: (id) => controls.has(id), lidarLimitMb: () => 500, offlineModeOn: () => true,
+  meldFlags: ({ plan }) => plan ? ['--osm-tiles-url=/local/tiles'] : [],
+};
+const request = new Function(...Object.keys(context),
+  `${body('previewInputs')}\n}\n${body('turnRequestNow')}\n}\nreturn turnRequestNow();`)(...Object.values(context));
+assert.deepStrictEqual(request.args, {
+  bboxText: context.selectedBBox, rotationAngle: -42.37, alignToStreets: false, flags: ['--osm-tiles-url=/local/tiles'],
+  sources: {
+    worldScale: 1.25, generationMode: 'geo-terrain', celestialBodyName: 'earth', offline: true,
+    canopyHeightEnabled: false, lidarEnabled: true, gardenDetailEnabled: false, measuredTreesEnabled: true,
+    measuredHeightsEnabled: true, measuredRoofsEnabled: false, lidarMaxMb: 500, overtureEnabled: false, awsOnlyElevation: true,
+  },
+});
+assert.match(main, /plan: \(\) => \(\{\s*\.\.\.previewInputs\(\)/, 'the download plan uses the same sources');
 // The run and the map's outline read the same choice.
-assert.ok(main.includes('var turn = currentTurn();'), 'the run sends what the rows show');
+assert.ok(main.includes('const turn = currentTurn();'), 'the run sends what the rows show');
 assert.ok(body('turnRequestNow').includes('currentTurn()'), 'the outline follows the same choice');
 assert.ok(main.includes("reason_climate_origin: ['Set Climate to Origin.', 'meld-climate-mode-group']"));
 

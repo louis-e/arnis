@@ -1,5 +1,7 @@
 // The size estimate under the map: what the backend is asked (its table in world_utils.rs is the one the disk check uses) and how the answer reads.
 
+import { DISASTER_GROUND_LEVEL } from './generation-options.js';
+
 // Metres across a block on the Moon and Mars.
 const BODY_METRES = { moon: 200, mars: 500 };
 
@@ -21,7 +23,7 @@ export function sizeRequest({ km2, scale = 1, body = 'earth', format = 'java', m
     fillground: fill || cave || shake,
     // Only Java builds deeper with the extended height; Bedrock raises its top alone.
     tall: tall && earth && format === 'java',
-    groundLevel: shake ? Math.max(groundLevel, -40) : groundLevel,
+    groundLevel: shake ? Math.max(groundLevel, DISASTER_GROUND_LEVEL) : groundLevel,
   };
 }
 

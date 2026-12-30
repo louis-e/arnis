@@ -311,8 +311,9 @@ pub struct Args {
     pub lowered_streets: bool,
 
     /// Keep the vanilla build height (Y -64 to 319) and compress taller terrain to fit. By
-    /// default an area that needs more room gets a bundled pack that extends the build
-    /// height (Java 1.21.1+: Y -2032 to 2031, experimental; Bedrock 1.21.120+: up to Y 511).
+    /// default Arnis adds a height pack where needed on Earth. Java 1.20.1+ can extend
+    /// as far as Y -2032 to 2031 (experimental) and Bedrock 1.21.120+ up to Y 511.
+    /// The Moon and Mars always use vanilla height.
     #[arg(long, default_value_t = false, conflicts_with = "disable_height_limit")]
     pub vanilla_height: bool,
 
@@ -640,8 +641,8 @@ pub struct Args {
     #[arg(long, value_name = "FILE")]
     pub building_values: Option<PathBuf>,
 
-    /// Lowest Y of the extended-height world, a multiple of 16 from -2032 to -64. Turns on the
-    /// extended build height; the default is the pack's -2032.
+    /// Lowest Y of an extended Java world, a multiple of 16 from -2032 to -64. Turns on the
+    /// extended build height on Earth (default floor -2032). Ignored on the Moon and Mars.
     #[arg(
         long,
         value_name = "Y",
@@ -650,8 +651,9 @@ pub struct Args {
     )]
     pub min_y: Option<i32>,
 
-    /// Highest Y of the extended-height world, one less than a multiple of 16 from 319 to
-    /// 2031. Turns on the extended build height; the default is the pack's 2031.
+    /// Highest Y of an extended Java world, one less than a multiple of 16 from 319 to 2031.
+    /// Turns on the extended build height on Earth (default ceiling 2031). Ignored on the
+    /// Moon and Mars.
     #[arg(
         long,
         value_name = "Y",
@@ -1446,10 +1448,15 @@ impl Args {
     }
 
     /// The prop families this run places: `--props`, else all or none by `--no-3d`;
-    /// none below `--props-min-scale`.
+    /// none in a blueprint, without objects or below `--props-min-scale`.
     pub fn props(&self) -> crate::structures::PropSet {
         use crate::structures::PropSet;
-        if self.props_min_scale.is_some_and(|min| self.scale < min) {
+        // An explicit override wins over --no-3d, but a full landmark would
+        // replace the very outline a blueprint is meant to leave for building.
+        if self.mode == GenerationMode::Blueprint
+            || self.skip_objects()
+            || self.props_min_scale.is_some_and(|min| self.scale < min)
+        {
             return PropSet::NONE;
         }
         self.props.unwrap_or(if self.use_3d {
@@ -1470,16 +1477,16 @@ impl Args {
         self.scale < OBJECT_SKIP_SCALE || !self.body.is_earth()
     }
 
-    /// The laser features this run asks for, or `None` when it asks for none or
-    /// cannot have them: off the Earth, for One World pieces (a region built cell by
-    /// cell would download scans for every cell), or below 0.75 blocks a metre, where
-    /// a hedge is a fraction of a block.
+    /// Only download laser data when the run can use it. Terrain-only keeps
+    /// measured trees, but paving and fences would trace the removed streets.
     pub fn lidar_features(&self) -> Option<crate::survey::Features> {
+        let buildings =
+            self.buildings && !self.skip_objects() && self.mode != GenerationMode::Blueprint;
         let f = crate::survey::Features {
-            garden: self.garden_detail,
+            garden: self.garden_detail && !self.skip_objects(),
             trees: self.measured_trees,
-            heights: self.measured_heights,
-            roofs: self.measured_roofs,
+            heights: self.measured_heights && buildings,
+            roofs: self.measured_roofs && buildings,
         };
         let any = f.garden || f.trees || f.heights || f.roofs;
         (self.lidar && any && self.lidar_off_reason().is_none()).then_some(f)
@@ -1775,9 +1782,12 @@ pub fn apply_body_defaults(args: &mut Args) {
     // pay for a Mapillary fetch or a resource pack it cannot use.
     args.building_facades = false;
     args.mapillary_facades = Some(false);
-    // Relief already fits vanilla height, so the pack would add only empty sky.
+    // Relief already fits vanilla height. Clear explicit bounds as well, or
+    // y_bounds::apply would turn the pack back on after these defaults.
     args.disable_height_limit = false;
     args.vanilla_height = true;
+    args.min_y = None;
+    args.max_y = None;
     // No roads or places off Earth.
     args.traffic_lights = false;
     args.discoveries = false;
@@ -2202,14 +2212,7 @@ pub fn validate_args(args: &Args) -> Result<(), String> {
             ));
         }
     }
-    if let Some(dir) = &args.tree_pack_dir {
-        if !dir.is_dir() {
-            return Err(format!(
-                "--tree-pack-dir: {} is not a directory.",
-                dir.display()
-            ));
-        }
-    }
+    validate_tree_pack_dir(args, "--tree-pack-dir")?;
 
     let cave_preview = args.cave_zone_map.is_some();
     if let Some(spec) = &args.cave_biomes {
@@ -2345,6 +2348,16 @@ pub fn validate_args(args: &Args) -> Result<(), String> {
     }
 
     validate_ground_level(args, "--ground-level")
+}
+
+/// Reject an invalid custom folder before starting a run or its workers.
+pub fn validate_tree_pack_dir(args: &Args, name: &str) -> Result<(), String> {
+    if let Some(dir) = &args.tree_pack_dir {
+        if !dir.is_dir() {
+            return Err(format!("{name}: {} is not a directory.", dir.display()));
+        }
+    }
+    Ok(())
 }
 
 /// Checks the ground level for the world the run builds, naming it as `name`; the window
@@ -3840,6 +3853,25 @@ mod tests {
     }
 
     #[test]
+    fn laser_downloads_require_a_feature_the_mode_uses() {
+        let features = |extra: &[&str]| {
+            Args::parse_from(["arnis", "--lidar=true"].iter().chain(extra)).lidar_features()
+        };
+        let all = features(&[]).unwrap();
+        assert!(all.heights && all.roofs && all.garden && all.trees);
+        for option in ["--mode=blueprint", "--no-buildings"] {
+            let f = features(&[option]).unwrap();
+            assert!(!f.heights && !f.roofs && f.garden && f.trees, "{option}");
+            assert!(
+                features(&[option, "--garden-detail=false", "--measured-trees=false"]).is_none()
+            );
+        }
+        let terrain = features(&["--mode=terrain-only"]).unwrap();
+        assert!(terrain.trees && !terrain.garden && !terrain.heights && !terrain.roofs);
+        assert!(features(&["--mode=terrain-only", "--measured-trees=false"]).is_none());
+    }
+
+    #[test]
     fn props_override_no_3d() {
         use crate::structures::{Prop, PropSet};
         let parse =
@@ -3849,6 +3881,12 @@ mod tests {
         let car = parse(&["--no-3d", "--props", "car"]).props();
         assert!(car.has(Prop::Car) && !car.has(Prop::Boat));
         assert_eq!(parse(&["--props", "none"]).props(), PropSet::NONE);
+        for option in ["--mode=blueprint", "--mode=terrain-only", "--scale=0.2"] {
+            let mut args = parse(&[option, "--props=all"]);
+            apply_body_defaults(&mut args);
+            assert_eq!(args.props(), PropSet::NONE, "{option}");
+            assert!(!crate::landmarks::placed(&args), "{option}");
+        }
     }
 
     #[test]

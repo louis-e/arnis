@@ -522,18 +522,7 @@ impl Job {
     }
 
     fn lease_path(&self, piece: usize) -> PathBuf {
-        self.dir.join(format!("piece-{piece}.lease.json"))
-    }
-
-    /// `--skip-built`: every chunk of the piece is in the world already, from an earlier
-    /// job. Never a piece this job started, nor one over an `unfinished` piece of another
-    /// job: their chunks may be half written.
-    fn built_before(&self, world_dir: &Path, u: &WorkUnit, unfinished: &[[i32; 4]]) -> bool {
-        !self.lease_path(u.index as usize).exists()
-            && !unfinished
-                .iter()
-                .any(|r| one_world::overlaps(r, &corners(&u.rect)))
-            && one_world::existing_chunks(world_dir, &u.rect) == u.chunks()
+        lease_path(&self.dir, piece)
     }
 
     fn done_path(&self, u: &WorkUnit) -> PathBuf {
@@ -542,13 +531,45 @@ impl Job {
 
     /// What the piece reported, if it is built.
     fn finished(&self, u: &WorkUnit) -> Option<PieceResult> {
-        std::fs::read_to_string(self.done_path(u))
-            .ok()
-            .and_then(|text| serde_json::from_str(&text).ok())
-            .or_else(|| {
-                let recorded = self.recorded.contains(&(u.index as usize));
-                recorded.then(PieceResult::default)
-            })
+        read_result(&self.done_path(u)).or_else(|| {
+            let recorded = self.recorded.contains(&(u.index as usize));
+            recorded.then(PieceResult::default)
+        })
+    }
+}
+
+fn read_result(path: &Path) -> Option<PieceResult> {
+    serde_json::from_slice(&std::fs::read(path).ok()?).ok()
+}
+
+fn lease_path(dir: &Path, piece: usize) -> PathBuf {
+    dir.join(format!("piece-{piece}.lease.json"))
+}
+
+/// Skip Built must make the same decision for the overwrite warning and the actual
+/// queue. Read unfinished leases once per plan or run, only with the option on.
+pub(crate) struct SkipBuilt {
+    dir: PathBuf,
+    unfinished: Vec<[i32; 4]>,
+}
+
+impl SkipBuilt {
+    pub(crate) fn for_job(world_dir: &Path, name: &str, args: &Args) -> Option<Self> {
+        args.units.skip_built.then(|| Self {
+            dir: world_dir.join(one_world::JOBS_DIR).join(name),
+            unfinished: unfinished_pieces(world_dir),
+        })
+    }
+
+    /// Even a full set of chunks may be half written if this job started the
+    /// piece or another job stopped while building across it.
+    pub(crate) fn includes(&self, u: &WorkUnit, existing: u64) -> bool {
+        existing == u.chunks()
+            && !lease_path(&self.dir, u.index as usize).exists()
+            && !self
+                .unfinished
+                .iter()
+                .any(|r| one_world::overlaps(r, &corners(&u.rect)))
     }
 }
 
@@ -576,14 +597,27 @@ fn unfinished_pieces(world_dir: &Path) -> Vec<[i32; 4]> {
             .flatten()
             .map(|e| e.file_name().to_string_lossy().into_owned())
             .collect();
+        // A plan may cover thousands of leases. Index the done markers by
+        // their north-west region once instead of rescanning every filename.
+        let done: BTreeSet<_> = files
+            .iter()
+            .map(String::as_str)
+            .filter(|f| f.starts_with("done-r") && f.ends_with(".json"))
+            .collect();
         for name in files.iter().filter(|n| n.ends_with(".lease.json")) {
             let lease = std::fs::read_to_string(dir.join(name)).ok();
             let Some(rect) = lease.and_then(|t| serde_json::from_str::<UnitLease>(&t).ok()) else {
                 continue;
             };
             let r = rect.rect;
-            let done = format!("done-r{}_{}_s", r[0].div_euclid(512), r[1].div_euclid(512));
-            if !files.iter().any(|f| f.starts_with(&done)) {
+            let prefix = format!("done-r{}_{}_s", r[0].div_euclid(512), r[1].div_euclid(512));
+            // A crash can leave a temporary or truncated marker. Use the same
+            // completion check as a resume, opening only this lease's matches.
+            let complete = done
+                .range(prefix.as_str()..)
+                .take_while(|f| f.starts_with(&prefix))
+                .any(|f| read_result(&dir.join(f)).is_some());
+            if !complete {
                 out.push(r);
             }
         }
@@ -617,7 +651,7 @@ pub fn built_cells(world_dir: &Path, name: &str) -> BTreeSet<usize> {
 /// Whether the job folder `name` holds `u` as built, read as a resume reads it.
 pub fn piece_done(world_dir: &Path, name: &str, u: &WorkUnit) -> bool {
     let dir = world_dir.join(one_world::JOBS_DIR).join(name);
-    dir.join(format!("done-{}.json", done_key(u))).exists()
+    read_result(&dir.join(format!("done-{}.json", done_key(u)))).is_some()
 }
 
 fn skip_set(v: &Value) -> BTreeSet<usize> {
@@ -824,11 +858,7 @@ pub fn run_with(
         }
     }
     let job = job;
-    let unfinished = if args.units.skip_built {
-        unfinished_pieces(world_dir)
-    } else {
-        Vec::new()
-    };
+    let skip_built = SkipBuilt::for_job(world_dir, &job.name, args);
     let wanted =
         |i: usize| !job.skip.contains(&i) && only.is_none_or(|p| p.contains(&(i as u32 + 1)));
 
@@ -906,8 +936,9 @@ pub fn run_with(
             }
             // `--skip-built`: every chunk is in the world already, from an earlier job.
             None if wanted(i)
-                && args.units.skip_built
-                && job.built_before(world_dir, unit, &unfinished) =>
+                && skip_built.as_ref().is_some_and(|skip| {
+                    skip.includes(unit, one_world::existing_chunks(world_dir, &unit.rect))
+                }) =>
             {
                 println!(
                     "  piece {}/{of}: every chunk already exists, skipped",
@@ -2340,38 +2371,12 @@ second
         let (rz, s) = rest.split_once(',').unwrap();
         let want = dir.join(format!("done-r{rx}_{rz}_s{s}.json"));
         assert_eq!(job.done_path(&units[1]), want);
+        std::fs::write(&want, "{").unwrap();
+        assert!(job.finished(&units[1]).is_none());
+        assert!(!piece_done(tmp.path(), "j", &units[1]));
         std::fs::write(&want, r#"{"chunks":9}"#).unwrap();
         assert_eq!(job.finished(&units[1]).map(|r| r.chunks), Some(9));
         assert!(piece_done(tmp.path(), "j", &units[1]) && !piece_done(tmp.path(), "j", &units[0]));
-        // `--skip-built`: a piece whose every chunk exists is skipped, unless this job
-        // started it. Region (-1, -1) is unit 0's here, every chunk header set.
-        let world = tmp.path();
-        std::fs::create_dir_all(world.join("region")).unwrap();
-        let u = units
-            .iter()
-            .find(|u| u.rect.min_x() >= -512 && u.rect.max_x() < 0 && u.rect.max_z() < 0)
-            .unwrap();
-        assert!(!job.built_before(world, u, &[]));
-        std::fs::write(world.join("region/r.-1.-1.mca"), vec![1u8; 4096]).unwrap();
-        assert!(job.built_before(world, u, &[]));
-        // Another job started a piece over it and did not finish: maybe half written.
-        let other = world.join(one_world::JOBS_DIR).join("k");
-        std::fs::create_dir_all(&other).unwrap();
-        let lease = UnitLease {
-            piece: 0,
-            area_id: 0,
-            extending: true,
-            first_map_id: 0,
-            rect: [-600, -600, -100, -100],
-            job: [-600, -600, -100, -100],
-            tiled: false,
-        };
-        std::fs::write(other.join("piece-0.lease.json"), json!(lease).to_string()).unwrap();
-        assert!(!job.built_before(world, u, &unfinished_pieces(world)));
-        std::fs::write(other.join("done-r-2_-2_s1.json"), "{}").unwrap();
-        assert!(job.built_before(world, u, &unfinished_pieces(world)));
-        std::fs::write(job.lease_path(u.index as usize), "{}").unwrap();
-        assert!(!job.built_before(world, u, &[]));
         // A piece's share follows its slot, not its plan index.
         let mut slots: serde_json::Map<String, Value> = units
             .iter()
@@ -2391,6 +2396,62 @@ second
             .err()
             .unwrap();
         assert!(err.contains("planned with other pieces"), "{err}");
+    }
+
+    #[test]
+    fn skip_built_reports_interrupted_cells_as_rebuilds_in_the_plan() {
+        let tmp = tempfile::tempdir().unwrap();
+        let world = tmp.path();
+        let req = LLBBox::new(44.4375, 26.0865, 44.4555, 26.1115).unwrap();
+        let args = <Args as clap::Parser>::parse_from(["arnis", "--skip-built"]);
+        let proj = one_world::frame_for(world, &req, &args).unwrap();
+        let plan = work_units::plan_in(world, &proj, &req, &args, UnitSize::N(1)).unwrap();
+        let u = plan
+            .units
+            .iter()
+            .find(|u| u.region_key() == "-1,-1,1")
+            .unwrap();
+        let check = |args: &Args, expected: bool| {
+            let skip = SkipBuilt::for_job(world, &plan.name, args);
+            assert_eq!(
+                skip.is_some_and(|s| s.includes(u, one_world::existing_chunks(world, &u.rect))),
+                expected
+            );
+            let preview = work_units::plan_line(world, &req, args, UnitSize::N(1)).unwrap();
+            let cell = &preview["units"][u.index as usize];
+            assert_eq!(cell["region_key"], u.region_key());
+            assert_eq!(cell["skip_built"], expected);
+        };
+        check(&args, false);
+        std::fs::create_dir_all(world.join("region")).unwrap();
+        std::fs::write(world.join("region/r.-1.-1.mca"), vec![1u8; 4096]).unwrap();
+        check(&args, true);
+        check(&<Args as clap::Parser>::parse_from(["arnis"]), false);
+        // Another job started an overlapping piece but did not finish it.
+        let other = world.join(one_world::JOBS_DIR).join("k");
+        std::fs::create_dir_all(&other).unwrap();
+        let lease = UnitLease {
+            piece: 0,
+            area_id: 0,
+            extending: true,
+            first_map_id: 0,
+            rect: [-600, -600, -100, -100],
+            job: [-600, -600, -100, -100],
+            tiled: false,
+        };
+        std::fs::write(other.join("piece-0.lease.json"), json!(lease).to_string()).unwrap();
+        check(&args, false);
+        std::fs::write(other.join("done-r-2_-2_s1.tmp987"), "{}").unwrap();
+        check(&args, false);
+        std::fs::write(other.join("done-r-2_-2_s1.json"), "{").unwrap();
+        check(&args, false);
+        std::fs::write(other.join("done-r-2_-2_s1.json"), "{}").unwrap();
+        check(&args, true);
+        // This job's own lease also counts, even when it cannot be decoded.
+        let dir = world.join(one_world::JOBS_DIR).join(&plan.name);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(lease_path(&dir, u.index as usize), "{}").unwrap();
+        check(&args, false);
     }
 
     #[test]

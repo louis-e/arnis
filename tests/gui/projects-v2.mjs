@@ -95,6 +95,38 @@ await place(async () => { asked2.push(1); return 'x'; })();
 await settle();
 assert.strictEqual(asked2.length, 0);
 
+// Changing the folder or enabling Offline Mode while waiting for the
+// geocoder must not send another world's coordinates or cache a miss.
+const offline = document.getElementById('meld-offline-toggle');
+for (const change of ['folder', 'offline']) {
+  store.clear();
+  let root = '/s';
+  const pending = ['A', 'B'].map((name) => ({ ...gone[0], name, world_path: `/s/${name}`, place_name: null }));
+  const named = [];
+  let lookups = 0;
+  const queue = initProjects({
+    savePath: () => root, scale: () => 1,
+    invoke: async (cmd, args) => {
+      if (cmd === 'gui_list_one_worlds') return pending;
+      if (cmd === 'gui_set_place_name') named.push(args.worldPath);
+    },
+    geocode: async () => { lookups++; return 'City'; },
+    pause: async () => {
+      if (change === 'folder') root = '/other';
+      else offline.checked = true;
+    },
+  });
+  await queue();
+  await settle();
+  assert.equal(lookups, 1, change);
+  assert.deepEqual(named, ['/s/A']);
+  root = '/s';
+  offline.checked = false;
+  await queue();
+  await settle();
+  assert.deepEqual(named, ['/s/A', '/s/B'], 'deferred worlds stay eligible');
+}
+
 // Resume (unfinished job) and Rebuild (finished area, held as the cell menu's Rebuild).
 store.clear();
 const jobs = [
@@ -139,7 +171,23 @@ busy = false;
 live = true;
 await withJobs();
 assert.ok(btn(list.children[0], 'Resume').disabled && !btn(list.children[0], 'Open').disabled, 'Live: no Resume, Open stays');
+assert.ok(btn(list.children[0], 'Expand').disabled, 'Live does not build cells around a world');
 live = false;
+
+// Picking another project while the first opens cancels its pending job.
+let finishOpen;
+const switching = initProjects({
+  invoke: async (cmd) => cmd === 'gui_list_one_worlds' ? jobs : null,
+  savePath: () => '/s', scale: () => 1,
+  open: (name) => name === 'Open' ? new Promise((resolve) => { finishOpen = resolve; }) : Promise.resolve(),
+  resume: () => assert.fail('stale Resume after changing projects'),
+});
+await switching();
+const opening = btn(list.children[0], 'Resume').listeners.click();
+await btn(list.children[2], 'Open').listeners.click();
+finishOpen();
+await opening;
+assert.equal(store.get('arnis-one-world-name'), 'Plain');
 
 // Inline rename: the pencil opens the field, Escape leaves it, Enter renames and refreshes.
 store.clear();
@@ -147,12 +195,13 @@ const names = [{ name: 'Old', area_count: 1, scale: 1, locked: false, modified_m
 const renames = [];
 const renamedTo = [];
 let lists = 0;
+let saves = '/s';
 const ren = initProjects({
   invoke: async (c, a) => {
     if (c === 'gui_list_one_worlds') { lists++; return names; }
     if (c === 'gui_rename_world') { renames.push(a); if (a.newName === 'Bad/') throw 'A name cannot hold / characters.'; names[0].name = a.newName; return a.newName; }
   },
-  savePath: () => '/s', scale: () => 1, open: async () => {}, renamed: (a, b) => renamedTo.push([a, b]),
+  savePath: () => saves, scale: () => 1, open: async () => {}, renamed: (a, b) => renamedTo.push([a, b]),
 });
 await ren();
 store.set('arnis-one-world-name', 'Old');
@@ -164,6 +213,14 @@ assert.strictEqual(field.value, 'Old', 'the field starts on the name');
 field.listeners.keydown({ key: 'Escape' });
 assert.deepStrictEqual(head().children.map((c) => c.textContent).filter(Boolean), ['Old'], 'Escape puts the name back');
 assert.strictEqual(renames.length, 0);
+head().children[1].listeners.click();
+field = head().children[0];
+field.value = 'Ignored';
+saves = '/other';
+field.listeners.keydown({ key: 'Enter' });
+await settle();
+assert.deepStrictEqual(renames, [], 'a folder change cannot rename a namesake elsewhere');
+saves = '/s';
 head().children[0].listeners.click(); // clicking the name opens it too
 field = head().children[0];
 field.value = 'Bad/';

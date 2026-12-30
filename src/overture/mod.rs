@@ -3104,7 +3104,13 @@ mod tests {
         .unwrap();
         // The untagged building takes Overture's height, the tagged one keeps its own 10 m.
         let tall = |hints: Option<&OvertureHints>| {
-            crate::elevation::peaks::tall_structures_in(&data, 1.0, hints, &Default::default())
+            crate::elevation::peaks::tall_structures_in(
+                &data,
+                1.0,
+                true,
+                hints,
+                &Default::default(),
+            )
         };
         let found = tall(Some(&hints));
         assert_eq!(
