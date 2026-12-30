@@ -150,18 +150,6 @@ pub(crate) fn has_hue(block: Block) -> bool {
         .any(|&((r, g, b), wall, _)| wall == block && r.max(g).max(b) - r.min(g).min(b) > 30)
 }
 
-/// Palette block whose color is perceptually closest (Oklab) to the input.
-pub fn closest_block(color: RGBTuple) -> Block {
-    let target = oklab_components(&color);
-    palette_lab()
-        .filter(|(_, _, flags)| flags & (USE_MODEL | USE_FACADE) != 0)
-        .min_by(|(a, _, _), (b, _, _)| {
-            oklab_distance_lab(target, **a).total_cmp(&oklab_distance_lab(target, **b))
-        })
-        .map(|(_, block, _)| block)
-        .unwrap_or(STONE_BRICKS)
-}
-
 /// Closest of a caller's own (colour, block) list, for models held to one family.
 pub fn closest_of(choices: &[(RGBTuple, Block)], color: RGBTuple) -> Block {
     let target = oklab_components(&color);
@@ -381,7 +369,7 @@ mod tests {
                         })
                         .map(|(_, block, _)| *block)
                         .unwrap();
-                    assert_eq!(closest_block(c).id(), want.id(), "{c:?}");
+                    assert_eq!(closest_blocks(c, 1)[0].id(), want.id(), "{c:?}");
                 }
             }
         }
@@ -389,7 +377,7 @@ mod tests {
 
     #[test]
     fn closest_block_brick_red() {
-        let block = closest_block((150, 40, 40));
+        let block = closest_blocks((150, 40, 40), 1)[0];
         let acceptable = [
             RED_CONCRETE,
             RED_WOOL,
@@ -407,7 +395,7 @@ mod tests {
 
     #[test]
     fn closest_block_iron_brown() {
-        let block = closest_block((139, 90, 60));
+        let block = closest_blocks((139, 90, 60), 1)[0];
         let bad = [WHITE_CONCRETE, QUARTZ_BLOCK, WHITE_WOOL, SNOW_BLOCK];
         assert!(
             !bad.iter().any(|b| b.id() == block.id()),
