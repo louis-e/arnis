@@ -2175,7 +2175,6 @@ pub fn generate_world_with_options(
                 args,
                 landmarks.suppressed(),
                 entries.held(),
-                llbbox,
             )
         })
     });

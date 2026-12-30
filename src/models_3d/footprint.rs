@@ -355,7 +355,7 @@ impl Footprint {
         };
         Self {
             bbox,
-            // What stands in a landmark's courtyard goes with it, as under a catalogue model.
+            // What stands in a landmark's courtyard goes with it.
             ground: rings_of(element).and_then(|(outers, _)| Area::of(&outers, &[])),
             key: format!("{}/{}", element.kind(), element.id()),
             members,

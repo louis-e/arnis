@@ -1001,13 +1001,7 @@ pub fn run_with(
             (!args.overpass_url.is_empty())
                 .then(|| ("ARNIS_OVERPASS_URL", args.overpass_url.join(","))),
         )
-        // One list of catalogue models for every piece, kept with the job for a resume.
-        .chain(
-            (args.use_3d && !args.skip_objects())
-                .then(|| crate::models_3d::catalogue::hold_for_pieces(&job.dir))
-                .flatten(),
-        )
-        // And one folder of the building entries' squares, pinned as the pieces read them.
+        // One folder of the building entries' squares, pinned as the pieces read them.
         .chain(
             crate::models_3d::entries::active(args)
                 .then(|| crate::models_3d::entries::hold_for_pieces(&job.dir, &bake_area))
@@ -1845,7 +1839,6 @@ const PIECE_ENV: &[&str] = &[
     "ARNIS_OFFLINE",
     "ARNIS_OVERPASS_URL",
     "MAPILLARY_TOKEN",
-    crate::models_3d::catalogue::HELD_LIST_ENV,
     crate::models_3d::entries::HELD_ENV,
 ];
 

@@ -1,7 +1,7 @@
-//! 3D model substitution pipelines (Wikidata P4896 STL, ImmersiveMap catalogue) and
-//! the building entries.
+//! 3D model substitution pipeline (Wikidata P4896 STL) and the building entries.
 
-pub(crate) mod catalogue;
+mod decisions;
+mod download;
 pub(crate) mod entries;
 pub(crate) mod footprint;
 pub(crate) mod pipeline;
@@ -389,25 +389,32 @@ fn retired_models_cache_root() -> std::path::PathBuf {
         .unwrap_or_else(|| std::path::PathBuf::from("./.arnis_3dmr_cache"))
 }
 
+/// The same for the model catalogue's list and models.
+fn retired_catalogue_cache_root() -> std::path::PathBuf {
+    crate::elevation::cache::user_cache_dir()
+        .map(|d| d.join("arnis/model_catalogue"))
+        .unwrap_or_else(|| std::path::PathBuf::from("./.arnis_model_catalogue_cache"))
+}
+
 /// Every root the 3D model fetchers cache into, for the settings panel's size
 /// readout.
 pub fn model_cache_roots() -> Vec<std::path::PathBuf> {
     vec![
         wikidata::client::cache_root(),
-        catalogue::cache_root(),
         entries::cache_root(),
         retired_archetype_cache_root(),
         retired_models_cache_root(),
+        retired_catalogue_cache_root(),
     ]
 }
 
 /// Clears on-disk caches for every 3D-model fetcher.
 pub fn clear_model_caches() -> CacheClearStats {
     clear_cache_dir(&wikidata::client::cache_root())
-        .combined(clear_cache_dir(&catalogue::cache_root()))
         .combined(clear_cache_dir(&entries::cache_root()))
         .combined(clear_cache_dir(&retired_archetype_cache_root()))
         .combined(clear_cache_dir(&retired_models_cache_root()))
+        .combined(clear_cache_dir(&retired_catalogue_cache_root()))
 }
 
 #[cfg(test)]

@@ -3,9 +3,8 @@
 use super::list::{self, Entries, MAX_SQUARE_BYTES};
 use crate::coordinate_system::geographic::LLBBox;
 use crate::elevation::cache::write_atomic;
-use crate::models_3d::catalogue::client::Turns;
-use crate::models_3d::catalogue::index::shown;
-use crate::models_3d::published::{locked, time_of, LockFault};
+use crate::models_3d::download::Turns;
+use crate::models_3d::published::{locked, shown, time_of, LockFault};
 use crate::models_3d::Body;
 use reqwest::blocking::{Client, Response};
 use serde::{Deserialize, Serialize};

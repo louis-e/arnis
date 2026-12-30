@@ -3,9 +3,8 @@
 use super::squares;
 use crate::building_values::Record;
 use crate::coordinate_system::geographic::LLBBox;
-use crate::models_3d::catalogue::client::Turns;
-use crate::models_3d::catalogue::index::{shown, static_kind};
-use crate::models_3d::published::{now_secs, untimely};
+use crate::models_3d::download::Turns;
+use crate::models_3d::published::{now_secs, shown, shown_credit, static_kind, untimely};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -105,12 +104,8 @@ impl Entry {
     /// The credits as a run prints them, empty without any.
     pub fn credits_shown(&self) -> String {
         let one = |c: &Credit| match &c.url {
-            Some(url) => format!(
-                "{} {}",
-                crate::models_3d::catalogue::index::shown_credit(&c.text),
-                shown(url)
-            ),
-            None => crate::models_3d::catalogue::index::shown_credit(&c.text),
+            Some(url) => format!("{} {}", shown_credit(&c.text), shown(url)),
+            None => shown_credit(&c.text),
         };
         self.credits.iter().map(one).collect::<Vec<_>>().join("; ")
     }
