@@ -312,6 +312,23 @@ impl MappedPick<'_> {
         models
     }
 
+    /// On paving, prefer a tree that fits a single planting hole. Keep the
+    /// requested pool and height tolerance. A tagged genus with no slim
+    /// variant keeps its original model, as does a tree already moved to a
+    /// different pool to clear a road.
+    pub fn street_variant(&self, fits: Fits) -> Option<(usize, u8)> {
+        let distance = |i: usize| (self.lib.schem(i).height - self.choice.want).abs();
+        let limit = distance(self.model).max(height_slack(self.choice.want));
+        if let Some(rot) = turn_to_fit(self.model, self.rot, fits) {
+            return Some((self.model, rot));
+        }
+        self.lib
+            .stand_ins(&self.own, &self.choice, self.own_no_palms)
+            .into_iter()
+            .filter(|&i| distance(i) <= limit)
+            .find_map(|i| turn_to_fit(i, self.rot, fits).map(|r| (i, r)))
+    }
+
     /// The habitat community's models in the same order, for where nothing of its own fits.
     pub fn community_models(&self) -> Vec<usize> {
         let Some(c) = self.community else {
@@ -1814,6 +1831,35 @@ mod tests {
             assert!(untagged.own_models().len() > 1);
             assert!(untagged.community_models().is_empty());
         }
+    }
+
+    #[test]
+    fn street_trees_try_turning_before_changing_shape_and_keep_their_genus_and_height() {
+        let src = TreePackSource::embedded("eur");
+        let lib = RegionLibrary::load(&src, 1.0, -62, 1.0, SizeFilter::default(), false).unwrap();
+        let tilia = entries_where(&lib, |g| g == "Tilia");
+        let mut alternatives = 0;
+        for height in 5..=22 {
+            let lime = MappedRequest {
+                genus: Some("Tilia"),
+                want_height: Some(height),
+                ..Default::default()
+            };
+            let pick = lib.mapped_pick(11, 12, Habitat::Lowland, 0, lime).unwrap();
+            let turn = (pick.rot + 1) % 4;
+            assert_eq!(
+                pick.street_variant(&|_, r| r == turn),
+                Some((pick.model, turn))
+            );
+            assert_eq!(pick.street_variant(&|i, _| !tilia.contains(&i)), None);
+            if let Some((i, _)) = pick.street_variant(&|i, _| i != pick.model) {
+                alternatives += 1;
+                let error = |i| (lib.schem(i).height - height).abs();
+                assert!(tilia.contains(&i));
+                assert!(error(i) <= error(pick.model).max(height_slack(height)));
+            }
+        }
+        assert!(alternatives > 0);
     }
 
     /// Heights of the models a run of slots plants for `want` blocks.

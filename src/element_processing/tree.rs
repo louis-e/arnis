@@ -963,7 +963,7 @@ impl Tree {
                 }
             };
             // Wood a drawing or relief would cut makes the model give way at any height.
-            let fits_at = |ax: i32, az: i32, idx: usize, rot: u8| {
+            let fits_at = |ax: i32, az: i32, idx: usize, rot: u8, single_pit: bool| {
                 let schem = region.schem(idx);
                 let held = |wx: i32, wz: i32| editor.in_drawn(wx, wz);
                 !crate::trees::schematic::wood_in(schem, rot, ax, az, held)
@@ -973,7 +973,12 @@ impl Tree {
                         rot,
                         ax,
                         az,
-                        keep_off,
+                        |wx, wz| {
+                            keep_off(wx, wz)
+                                || (single_pit
+                                    && (wx, wz) != (ax, az)
+                                    && editor.surface_is_sealed(wx, wz))
+                        },
                         || Self::schem_base(editor, schem, ax, az, y),
                     )
             };
@@ -1000,8 +1005,8 @@ impl Tree {
                         {
                             return None;
                         }
-                        let fits = |i: usize, r: u8| {
-                            fits_at(ax, az, i, r)
+                        let fits = |i: usize, r: u8, pit: bool| {
+                            fits_at(ax, az, i, r, pit)
                                 && !kept.filter(|_| dry).is_some_and(|k| {
                                     crate::trees::schematic::covers_any(
                                         region.schem(i),
@@ -1012,9 +1017,29 @@ impl Tree {
                                     )
                                 })
                         };
-                        models.iter().find_map(|&i| {
-                            crate::trees::region::turn_to_fit(i, pick.rot, &fits).map(|r| (i, r))
-                        })
+                        let (idx, rot) = models.iter().find_map(|&i| {
+                            crate::trees::region::turn_to_fit(i, pick.rot, &|i, r| {
+                                fits(i, r, false)
+                            })
+                            .map(|r| (i, r))
+                        })?;
+                        // A mapped tree may stand in paving. Let its trunk have
+                        // that cell, but try to leave the surrounding sidewalk
+                        // and parking bays free of low branches and root flares.
+                        if idx == pick.model && !fits(idx, rot, true) {
+                            // A narrower trunk can still have a wider crown.
+                            // Leave room for projecting trim beyond the footprint.
+                            if let Some(slim) = pick.street_variant(&|i, r| {
+                                let model = region.schem(i);
+                                let reach = model.width.max(model.length) / 2 + EAVE_REACH;
+                                !building_footprints.is_some_and(|fp| {
+                                    fp.any_in(ax - reach, az - reach, ax + reach, az + reach)
+                                }) && fits(i, r, true)
+                            }) {
+                                return Some(slim);
+                            }
+                        }
+                        Some((idx, rot))
                     };
                     let fit = |models: &[usize], ax: i32, az: i32| fit_kept(models, ax, az, false);
                     let reach = Self::mapped_reach(editor);
@@ -1070,7 +1095,7 @@ impl Tree {
                     // Kept clear of mapped water: a model whose crown would reach
                     // over it gives way to one that does not, or to none.
                     let fits = |i: usize, r: u8| {
-                        fits_at(sx, sz, i, r)
+                        fits_at(sx, sz, i, r, false)
                             && !keep_clear.is_some_and(|k| {
                                 crate::trees::schematic::covers_any(region.schem(i), r, sx, sz, k)
                             })
@@ -1852,6 +1877,7 @@ impl Tree {
             // Stairs
             OAK_STAIRS,
             // Slabs
+            ANDESITE_SLAB,
             OAK_SLAB,
             STONE_BLOCK_SLAB,
             STONE_BRICK_SLAB,
@@ -1897,8 +1923,12 @@ impl Tree {
             // Pressure plates and signs
             OAK_PRESSURE_PLATE,
             SIGN,
+            // Keep the head of a street light intact under the canopy.
+            REDSTONE_LAMP,
+            IRON_TRAPDOOR,
             // Glass blocks (windows)
             GLASS,
+            BLACK_STAINED_GLASS,
             WHITE_STAINED_GLASS,
             GRAY_STAINED_GLASS,
             LIGHT_GRAY_STAINED_GLASS,
@@ -2710,6 +2740,33 @@ mod road_clearance_tests {
             !trunk_in_road,
             "and its trunk stands off the road: {planted:?}"
         );
+    }
+
+    #[test]
+    fn mapped_crowns_spare_street_lamps_and_glazing() {
+        let bbox = XZBBox::rect_from_min_max(0, 0, SIZE - 1, SIZE - 1).unwrap();
+        let tree = MappedTree::from_tags(&HashMap::new(), 1);
+        let plant = |e: &mut WorldEditor| Tree::create_mapped(e, (20, 1, 52), &tree, None, None);
+        let mut open = editor_with_road(&bbox, true);
+        plant(&mut open);
+        let mut lit = editor_with_road(&bbox, true);
+        // Place street furniture where this same crown would put its leaves.
+        let mut leaves = (3..40)
+            .flat_map(|y| (5..36).flat_map(move |x| (37..68).map(move |z| (x, y, z))))
+            .filter(|&(x, y, z)| {
+                open.get_block_absolute(x, y, z)
+                    .is_some_and(|b| !is_wood(b))
+            });
+        let places = [REDSTONE_LAMP, IRON_TRAPDOOR, BLACK_STAINED_GLASS].map(|block| {
+            let (x, y, z) = leaves.next().expect("mapped crown");
+            lit.set_block_absolute(block, x, y, z, None, None);
+            (x, y, z, block)
+        });
+        plant(&mut lit);
+        for (x, y, z, block) in places {
+            assert_eq!(lit.get_block_absolute(x, y, z), Some(block));
+        }
+        assert!(blocks_near(&lit, 20, 52, 16) > places.len());
     }
 
     /// Blocks standing within `r` of (x, z).

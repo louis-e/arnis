@@ -549,11 +549,24 @@ pub fn generate_parking_lot(
         .and_then(|s| get_blocks_for_surface(s))
         .unwrap_or(&[GRAY_CONCRETE_POWDER, CYAN_TERRACOTTA]);
 
+    // A mapped tree in the lot keeps a small, unpainted bed. Keep it
+    // out of the stall grid too, so no car or lamp takes the trunk's place.
+    let asphalt = block_types.contains(&GRAY_CONCRETE_POWDER);
+    let plant = |editor: &mut WorldEditor, x, z| {
+        if asphalt {
+            if let Some(soil) = editor.mapped_tree_bed(x, z) {
+                editor.set_block(soil, x, 0, z, None, None);
+                return true;
+            }
+        }
+        false
+    };
+
     // The outline, in the lot's own surface.
     for pair in way.nodes.windows(2) {
         let (a, b) = (&pair[0], &pair[1]);
         for (bx, _, bz) in bresenham_line(a.x, 0, a.z, b.x, 0, b.z) {
-            if in_hole(holes, bx, bz) {
+            if in_hole(holes, bx, bz) || plant(editor, bx, bz) {
                 continue;
             }
             editor.set_block(
@@ -568,12 +581,12 @@ pub fn generate_parking_lot(
     }
 
     let flood_area = flood_fill_cache.get_or_compute(way, args.timeout.as_ref());
-    let mut lot: Vec<(i32, i32)> = flood_area
-        .iter()
-        .copied()
-        .filter(|&(x, z)| !editor.nested_area_owns(x, z) && !in_hole(holes, x, z))
-        .collect();
-    for &(x, z) in &lot {
+    let mut lot = Vec::new();
+    for &(x, z) in flood_area.iter() {
+        if editor.nested_area_owns(x, z) || in_hole(holes, x, z) || plant(editor, x, z) {
+            continue;
+        }
+        lot.push((x, z));
         editor.set_block(
             semirandom_surface(x, z, block_types),
             x,
@@ -993,6 +1006,75 @@ mod tests {
             .filter_map(|nodes| rectangle_grid(&nodes).map(StallGrid::on_world_grid))
             .collect();
         assert!(clipped.iter().any(|g| *g != reference.0), "{clipped:?}");
+    }
+
+    #[test]
+    fn mapped_trees_keep_their_beds_clear_of_parking_lines_and_lamps() {
+        use crate::coordinate_system::cartesian::XZBBox;
+        use crate::element_processing::building_test_support::{rect_way, test_editor};
+        use crate::floodfill_cache::CoordinateBitmap;
+        use crate::trees::mapped::MappedTrunks;
+        use clap::Parser;
+        use std::sync::Arc;
+
+        let bbox = XZBBox::rect_from_min_max(0, 0, 50, 50).unwrap();
+        let way = rect_way(8, 2, 2, 48, 48, &[("amenity", "parking")]);
+        let args = Args::parse_from(["arnis", "--bbox", "1,2,3,4"]);
+        let tree = |id, x, z| {
+            let mut n = node(id, x, z);
+            n.tags.insert("natural".into(), "tree".into());
+            ProcessedElement::Node(n)
+        };
+        let trees = [
+            tree(1, 12, 26),
+            tree(2, 30, 30),
+            tree(3, 2, 12),
+            tree(4, 18, 30),
+            tree(5, 37, 37),
+        ];
+        for scale in [1.0, 0.5] {
+            let mut e = test_editor(&bbox);
+            e.set_projection_info("local", scale);
+            e.set_mapped_trunks(Arc::new(MappedTrunks::collect(&trees, scale)));
+            e.index_standing_trunks();
+            let mut tracks = CoordinateBitmap::new(&bbox);
+            tracks.set(18, 30);
+            e.set_clear_corridors(Arc::new(tracks));
+            e.set_skylights(Arc::new([(37, 36)].into_iter().collect()));
+            for x in 17..=19 {
+                assert!(e.mapped_tree_bed(x, 30).is_none());
+            }
+            assert!(e.mapped_tree_bed(37, 37).is_none());
+            let mut road = CoordinateBitmap::new(&bbox);
+            road.set(30, 30);
+            road.set(13, 26);
+            e.set_carriageway(Arc::new(road));
+            let mut path = CoordinateBitmap::new(&bbox);
+            path.set(12, 27);
+            e.set_mapped_paths(Arc::new(path));
+            generate_parking_lot(&mut e, &way, &args, &FloodFillCache::new(), None);
+            assert!(e.check_for_block(12, 0, 26, Some(&[COARSE_DIRT])));
+            assert!(
+                e.check_for_block(2, 0, 12, Some(&[COARSE_DIRT])),
+                "lot edge"
+            );
+            assert!(!e.block_exists_absolute(12, 1, 26), "no lamp or car");
+            assert_eq!(
+                e.check_for_block(11, 0, 26, Some(&[GRASS_BLOCK])),
+                scale == 1.0
+            );
+            for (x, z) in [(13, 26), (12, 27), (30, 30), (30, 31)] {
+                assert!(
+                    e.check_for_block(
+                        x,
+                        0,
+                        z,
+                        Some(&[GRAY_CONCRETE_POWDER, CYAN_TERRACOTTA, WHITE_CONCRETE])
+                    ),
+                    "no planting at {x},{z}"
+                );
+            }
+        }
     }
 
     #[test]
