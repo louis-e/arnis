@@ -1526,7 +1526,6 @@ pub fn generate_world_with_options(
             (job.min().lng() + job.max().lng()) / 2.0,
         )
     };
-    let drives_on_left = guide_style.drives_on_left();
     let mut signage_ctx: Option<Arc<signage::SignageContext>> = (world_format
         == WorldFormat::JavaAnvil)
         .then(|| {
@@ -1682,6 +1681,7 @@ pub fn generate_world_with_options(
     if one_world.is_some() {
         highway_connectivity.meet_at_edge_of(own_rect.clone());
     }
+    let drives_on_left = guide_style.drives_on_left();
     let road_markings = road_markings::RoadMarkingIndex::build_with(
         &elements,
         args.scale,
