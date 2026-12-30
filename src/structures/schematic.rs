@@ -1243,7 +1243,7 @@ fn nothing_falls(
 }
 
 /// Blocks the game lets fall where nothing holds them up.
-fn falls(base: &str) -> bool {
+pub(super) fn falls(base: &str) -> bool {
     let anvil = matches!(base, "anvil" | "chipped_anvil" | "damaged_anvil");
     anvil || matches!(base, "sand" | "red_sand" | "gravel") || base.ends_with("_concrete_powder")
 }

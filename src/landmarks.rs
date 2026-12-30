@@ -2649,7 +2649,13 @@ impl RunDrawing {
     fn read_turned(free: FreeTurn) -> Result<(RunDrawing, [i32; 3]), String> {
         let (turned, parsed, required) = free.load(false)?;
         let (size, origin) = (turned[free.which].size, turned[free.which].origin);
-        if !(size.iter().zip(MAX_DRAWING_SIZE)).all(|(s, most)| *s <= most) {
+        // The source (or the whole touching group) already fits MAX_DRAWING_SIZE.
+        // Either span can grow to its diagonal. Leave a block at each end for
+        // each of the three grid-aligned shears. The height and the volume
+        // and cell limits in turned_blocks still apply after turning.
+        let [width, height, length] = MAX_DRAWING_SIZE;
+        let span = f64::from(width).hypot(f64::from(length)).ceil() as i32 + 2 * 3;
+        if size[0] > span || size[1] > height || size[2] > span {
             return Err("turned with this world it is larger than a building".to_string());
         }
         let run = RunDrawing {
@@ -5741,6 +5747,32 @@ mod tests {
             }
         }
         crate::structures::schematic::test_schem([24, 4, 14], &cells)
+    }
+
+    #[test]
+    fn a_turned_drawing_can_span_the_diagonal_of_its_source() {
+        // A wide, low building fits on both original axes. After turning, the
+        // two opposite corners alone span more than either source limit.
+        let size = [512, 1, 512];
+        let corners = [[0, 0, 0], [511, 0, 0], [0, 0, 511], [511, 0, 511]];
+        let cells = corners.map(|pos| (pos, "minecraft:stone"));
+        let free = FreeTurn {
+            // With an off-centre origin the snapped shears can carry the last
+            // block beyond the mathematical diagonal.
+            degrees: 43.26,
+            group: Arc::new(vec![GroupFile {
+                schem: crate::structures::schematic::test_schem(size, &cells),
+                sha256: "diagonal".to_string(),
+                size: size.map(i32::from),
+                origin: [256, 0, 0],
+                at: (0.0, 0.0),
+            }]),
+            which: 0,
+        };
+        let (run, _) = RunDrawing::read_turned(free).unwrap();
+        assert!(run.size[0] > MAX_DRAWING_SIZE[0]);
+        assert!(run.size[2] > MAX_DRAWING_SIZE[2]);
+        assert_eq!(run.footing.len(), 4);
     }
 
     #[test]

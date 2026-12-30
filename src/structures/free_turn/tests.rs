@@ -314,6 +314,185 @@ fn a_double_door_stays_a_pair_one_can_walk_through() {
     }
 }
 
+const DOUBLE_DOOR: [(&str, &str); 2] = [
+    (
+        "oak_door[facing=north,half=lower,hinge=left]",
+        "oak_door[facing=north,half=upper,hinge=left]",
+    ),
+    (
+        "oak_door[facing=north,half=lower,hinge=right]",
+        "oak_door[facing=north,half=upper,hinge=right]",
+    ),
+];
+
+#[test]
+fn a_moved_leaf_keeps_its_threshold_and_is_not_copied_back_with_the_roof() {
+    let mut filled = Vec::new();
+    for x in 0..4 {
+        for y in 0..=3 + x {
+            let id = match (x, y) {
+                (1..=2, 1) => DOUBLE_DOOR[x as usize - 1].0,
+                (1..=2, 2) => DOUBLE_DOOR[x as usize - 1].1,
+                _ => BRICKS,
+            };
+            filled.push(((x, y, 0), id));
+        }
+    }
+    let cells = drawn([4, 8, 1], [0; 3], &filled);
+    let (source, palette, shear) = quartered_and_rest(&cells, 27.0);
+    // A diagonal step between the leaves, with no paving beyond the wall.
+    let image = vec![(0, 0), (1, 0), (2, 1), (3, 1)];
+    let mut moving = Moving::new(source, image, Vec::new(), palette);
+    moving.pair_doors();
+    moving.lay_slopes(&shear);
+    let got = moving.cropped(None);
+    let at = by_place(&got);
+    assert_eq!(named(&got, "_door").count(), 4);
+    assert_eq!(at[&(2, 0, 0)], BRICKS);
+    assert_eq!(at[&(2, 1, 0)], format!("minecraft:{}", DOUBLE_DOOR[1].0));
+    assert_eq!(at[&(2, 2, 0)], format!("minecraft:{}", DOUBLE_DOOR[1].1));
+}
+
+#[test]
+fn pairing_a_door_leaves_unrelated_doors_on_other_floors_alone() {
+    let [left, right] = DOUBLE_DOOR;
+    for occupied in [false, true] {
+        let mut filled = Vec::new();
+        let mut leaf = |x, y, z, (bottom, top)| {
+            filled.extend([((x, y, z), bottom), ((x, y + 1, z), top)]);
+        };
+        leaf(0, 0, 1, left);
+        leaf(1, 0, 1, right);
+        if occupied {
+            leaf(1, 0, 0, left); // Already standing where the second leaf would go.
+        }
+        leaf(1, 3, 1, right); // Single.
+        leaf(0, 6, 1, left);
+        leaf(
+            1,
+            6,
+            1,
+            (
+                "oak_door[facing=east,half=lower]",
+                "oak_door[facing=east,half=upper]",
+            ),
+        );
+        leaf(0, 9, 1, left);
+        filled.push(((1, 9, 1), right.0)); // Missing upper half.
+        let cells = drawn([2, 11, 2], [0; 3], &filled);
+        let (source, palette, _) = quartered_and_rest(&cells, 0.0);
+        let image = vec![(0, 0), (1, 1), (0, 1), (1, 2)];
+        let mut moving = Moving::new(source, image, Vec::new(), palette);
+        let mut expected = by_place(&moving.cropped(None));
+        if !occupied {
+            for y in 0..2 {
+                let half = expected.remove(&(1, y, 2)).unwrap();
+                expected.insert((1, y, 1), half);
+            }
+        }
+        moving.pair_doors();
+        assert_eq!(by_place(&moving.cropped(None)), expected);
+    }
+}
+
+#[test]
+fn glazing_beside_a_door_does_not_turn_its_lower_half_into_wall() {
+    let mut filled = Vec::new();
+    for x in 0..4 {
+        filled.extend([
+            ((x, 0, 1), BRICKS),
+            ((x, 1, 0), "glass"),
+            ((x, 1, 2), BRICKS),
+        ]);
+        let (lower, upper) = match x {
+            1 | 2 => DOUBLE_DOOR[x as usize - 1],
+            _ => (BRICKS, BRICKS),
+        };
+        filled.extend([((x, 1, 1), lower), ((x, 2, 1), upper)]);
+    }
+    let got = turned(drawn([4, 3, 3], [0, 0, 1], &filled), 45.0);
+    assert_eq!(named(&got, "_door").count(), 4);
+}
+
+#[test]
+fn the_jamb_closes_a_bend_without_blocking_the_door() {
+    let mut filled = Vec::new();
+    for y in 0..2 {
+        for (x, z) in [(0, 0), (2, 1), (2, 2), (3, 2), (4, 2)] {
+            filled.push(((x, y, z), BRICKS));
+        }
+    }
+    for (x, (lower, upper)) in (1..).zip(DOUBLE_DOOR) {
+        filled.extend([((x, 0, 0), lower), ((x, 1, 0), upper)]);
+    }
+    let cells = drawn([5, 2, 3], [0; 3], &filled);
+    let (source, palette, _) = quartered_and_rest(&cells, 0.0);
+    let image = (0..3).flat_map(|z| (0..5).map(move |x| (x, z))).collect();
+    let mut moving = Moving::new(source, image, Vec::new(), palette);
+    moving.open_doors(true);
+    moving.open_doors(false);
+    let at = by_place(&moving.cropped(None));
+    for y in 0..2 {
+        assert!(!at.contains_key(&(2, y, 1)));
+        assert_eq!(at[&(3, y, 0)], BRICKS);
+        assert_eq!(at[&(3, y, 1)], BRICKS);
+    }
+}
+
+#[test]
+fn a_wall_bending_across_a_double_door_closes_at_a_new_or_matching_jamb() {
+    let glass = "minecraft:cyan_stained_glass";
+    let plate = "minecraft:stone_pressure_plate";
+    for jamb in [None, Some(glass), Some(BRICKS)] {
+        let mut filled = vec![((1, 0, 2), plate)];
+        for (x, (lower, upper)) in (1..).zip(DOUBLE_DOOR) {
+            filled.extend([((x, 0, 0), lower), ((x, 1, 0), upper)]);
+        }
+        for y in 0..2 {
+            filled.extend([((0, y, 0), glass), ((2, y, 1), glass), ((2, y, 2), glass)]);
+            if let Some(wall) = jamb {
+                filled.push(((3, y, 0), wall));
+            }
+        }
+        let cells = drawn([4, 2, 3], [0; 3], &filled);
+        let (source, palette, _) = quartered_and_rest(&cells, 0.0);
+        let image = (0..3).flat_map(|z| (0..4).map(move |x| (x, z))).collect();
+        let mut moving = Moving::new(source, image, Vec::new(), palette);
+        moving.open_doors(true);
+        moving.open_doors(false);
+        let at = by_place(&moving.cropped(None));
+        assert_eq!(at[&(1, 0, 2)], plate);
+        for y in 0..2 {
+            assert!(!at.contains_key(&(1, y, 1)));
+            assert!(!at.contains_key(&(2, y, 1)));
+            assert_eq!(
+                at.get(&(3, y, 1)).map(String::as_str),
+                (jamb != Some(BRICKS)).then_some(glass)
+            );
+        }
+    }
+}
+
+#[test]
+fn closing_a_bend_does_not_suspend_a_falling_block() {
+    let mut filled = vec![((2, 0, 1), BRICKS), ((3, 0, 0), BRICKS)];
+    for (x, z) in [(0, 0), (2, 2), (3, 2), (4, 2)] {
+        filled.push(((x, 1, z), BRICKS));
+    }
+    filled.push(((2, 1, 1), "sand"));
+    for (x, (lower, upper)) in (1..).zip(DOUBLE_DOOR) {
+        filled.extend([((x, 1, 0), lower), ((x, 2, 0), upper)]);
+    }
+    let cells = drawn([5, 3, 3], [0; 3], &filled);
+    let (source, palette, _) = quartered_and_rest(&cells, 0.0);
+    let image = (0..3).flat_map(|z| (0..5).map(move |x| (x, z))).collect();
+    let mut moving = Moving::new(source, image, Vec::new(), palette);
+    moving.open_doors(true);
+    let at = by_place(&moving.cropped(None));
+    assert_eq!(at[&(3, 1, 0)], "minecraft:sand");
+    assert!(!at.contains_key(&(3, 1, 1)));
+}
+
 // Each key the drawings hold, a clockwise quarter turn of it, and what a rest of a turn keeps.
 #[test]
 fn every_kind_of_state_turns_by_its_rule() {
