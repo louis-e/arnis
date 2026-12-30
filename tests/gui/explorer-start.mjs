@@ -31,6 +31,10 @@ fresh['arnis-settings'] = settings({ 'layout-select': 'classic' });
 assert.equal(start(fresh), false, 'its first pick of Classic stays');
 
 const broken = { 'arnis-settings': 'not json' };
+const newer = JSON.stringify({ version: 2, values: { 'layout-select': 'classic' } });
+const future = { 'arnis-settings': newer };
+assert.equal(start(future), true, 'unknown schema starts with defaults');
+assert.equal(future['arnis-settings'], newer, 'no layout migration of newer settings');
 start(broken);
 assert.equal(broken['arnis-settings'], 'not json', 'unreadable settings are left to settings-store.js');
 console.log('explorer-start ok');

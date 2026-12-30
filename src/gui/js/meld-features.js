@@ -1,17 +1,24 @@
 // The "Advanced features" switch (Settings > Advanced) and the flags it sends. Off, every
 // control marked meld-only is hidden and generation gets no flags, so it runs as stock.
 
+import { DISASTER_GROUND_LEVEL } from './generation-options.js';
 import { interfaceLocale, languageTag } from './language.js';
 import { formatMb, rangeText } from './world-size.js';
 
 const el = (id) => document.getElementById(id);
-const value = (id) => (el(id) ? el(id).value.trim() : '');
+// A greyed control keeps its preference for when it becomes available again. Its
+// stale value must not become a flag on the current run or its plan.
+const value = (id) => {
+  const field = el(id);
+  return field && !field.disabled ? field.value.trim() : '';
+};
 const choice = (id) => {
   const active = document.querySelector(`#${id} .segment.active`);
-  return active ? active.dataset.v : '';
+  return active && !active.disabled ? active.dataset.v : '';
 };
 let defaultArchive = '';
 const on = (id) => Boolean(el(id) && el(id).checked);
+const enabledToggle = (id, fallback = false) => el(id)?.disabled ? fallback : on(id);
 // Longest world name typed here: Minecraft's own Create World limit.
 const NAME_MAX = 32;
 
@@ -120,19 +127,21 @@ export function initMeldFeatures() {
 // they are for; null until the menu changes them, so the engine's saved set stands.
 let skipCells = null;
 let skipKey = '';
+let submittedSkips = null;
 
 // The flags for one run, as the CLI takes them (`--name=value`). What a field holds is passed
 // as typed: the backend parses it with the CLI's own parser and says what is wrong.
-// `plan` is for the plan drawn before a run: it leaves a pending retry for the run itself.
-// `prewarm` is Download now, which is the download Offline Mode would refuse.
+// The preview and Download now both leave cell choices for the actual build. A download
+// writes only to a scratch world, so the real world's job cannot remember those choices.
 export function meldFlags({ oneWorld, java, caves, extendHeight, lods, plan = false, forKey = false, prewarm = false }) {
+  if (!plan && !prewarm) submittedSkips = null;
   // Rocks and Bushes are regular settings; everything else needs the Advanced switch.
   const f = [];
-  if (!on('meld-rocks-toggle')) f.push('--rocks=false');
-  if (!on('meld-bushes-toggle')) f.push('--bushes=false');
+  if (!enabledToggle('meld-rocks-toggle', true)) f.push('--rocks=false');
+  if (!enabledToggle('meld-bushes-toggle', true)) f.push('--bushes=false');
   if (!on('advanced-meld-features-toggle')) return f;
   // Never for another selection or world than the pieces came from.
-  if (!plan) {
+  if (!plan && !prewarm) {
     if (retryNext.length && keyOf() === jobKey) f.push(`--only-pieces=${retryNext.join(',')}`);
     retryNext = [];
   }
@@ -146,10 +155,14 @@ export function meldFlags({ oneWorld, java, caves, extendHeight, lods, plan = fa
     if (value('meld-margin-input') !== '0') add('--margin-regions', value('meld-margin-input'));
     if (choice('meld-piece-size-group') !== '8') add('--unit-regions', choice('meld-piece-size-group'));
     if (value('meld-piece-order-select') !== 'centre') add('--piece-order', value('meld-piece-order-select'));
-    if (on('meld-skip-built-toggle')) f.push('--skip-built');
+    if (enabledToggle('meld-skip-built-toggle')) f.push('--skip-built');
     // Cells the menu skipped or included before this run; the run takes them (then the engine keeps them).
-    if (!forKey && skipCells && skipKey === keyOf()) f.push(globalThis.arnisCells.skipFlag([...skipCells]));
-    if (on('meld-stitch-map-toggle')) f.push('--stitch-map');
+    if (!forKey && skipCells && skipKey === keyOf()) {
+      f.push(globalThis.arnisCells.skipFlag([...skipCells]));
+      if (!plan && !prewarm) submittedSkips = skipCells;
+    }
+    // An existing One World pins Map Item, so read its value even while greyed.
+    if (on('map-item-toggle') && enabledToggle('meld-stitch-map-toggle')) f.push('--stitch-map');
     add('--plan-mask', maskPath);
   }
   add('--threads', value('meld-threads-input'));
@@ -162,17 +175,21 @@ export function meldFlags({ oneWorld, java, caves, extendHeight, lods, plan = fa
     add('--max-y', value('meld-max-y-input'));
   }
   if (choice('meld-road-detail-group') !== 'max') add('--road-detail', choice('meld-road-detail-group'));
-  if (on('meld-surface-patches-toggle')) f.push('--surface-patches');
-  if (!on('meld-buildings-toggle')) f.push('--no-buildings');
+  if (enabledToggle('meld-surface-patches-toggle')) f.push('--surface-patches');
+  if (!enabledToggle('meld-buildings-toggle', true)) f.push('--no-buildings');
   if (choice('meld-props-group') !== 'auto') add('--props', choice('meld-props-group'));
 
   // Nature
-  if (on('meld-rocks-toggle') && value('meld-rock-density-input') !== '0.02') add('--rock-density', value('meld-rock-density-input'));
-  if (on('meld-bushes-toggle') && value('meld-bush-density-input') !== '0.05') add('--bush-density', value('meld-bush-density-input'));
-  if (value('meld-tree-realm-select') !== 'auto') add('--tree-realm', value('meld-tree-realm-select'));
-  if (value('meld-tree-pack-dir-input')) {
-    add('--tree-pack-dir', value('meld-tree-pack-dir-input'));
-    if (choice('meld-tree-pack-mode-group') !== 'add') add('--tree-pack-mode', choice('meld-tree-pack-mode-group'));
+  if (enabledToggle('meld-rocks-toggle') && value('meld-rock-density-input') !== '0.02') add('--rock-density', value('meld-rock-density-input'));
+  if (enabledToggle('meld-bushes-toggle') && value('meld-bush-density-input') !== '0.05') add('--bush-density', value('meld-bush-density-input'));
+  // Download-only workers never load a local tree pack. In particular a
+  // missing directory should not abort a cache fill on another machine.
+  if (!prewarm && !enabledToggle('legacy-trees-toggle')) {
+    if (value('meld-tree-realm-select') !== 'auto') add('--tree-realm', value('meld-tree-realm-select'));
+    if (value('meld-tree-pack-dir-input')) {
+      add('--tree-pack-dir', value('meld-tree-pack-dir-input'));
+      if (choice('meld-tree-pack-mode-group') !== 'add') add('--tree-pack-mode', choice('meld-tree-pack-mode-group'));
+    }
   }
   if (caves) {
     if (value('meld-cave-style-select') !== 'all-mix') add('--cave-style', value('meld-cave-style-select'));
@@ -190,27 +207,27 @@ export function meldFlags({ oneWorld, java, caves, extendHeight, lods, plan = fa
     add('--osm-pbf-url', value('meld-pbf-url-input'));
   }
   add('--overpass-url', value('meld-overpass-input'));
-  if (on('meld-offline-toggle') && !prewarm) f.push('--offline');
+  if (enabledToggle('meld-offline-toggle') && !prewarm) f.push('--offline');
 
   // Map and World
   if (oneWorld) add('--origin', value('meld-origin-input'));
-  if (java && on('meld-world-border-toggle')) f.push('--world-border');
-  if (java && !oneWorld && !lods && choice('meld-region-format-group') !== 'mca') {
+  if (java && enabledToggle('meld-world-border-toggle')) f.push('--world-border');
+  if (java && !oneWorld && !lods && choice('meld-region-format-group') === 'blinear') {
     add('--region-format', choice('meld-region-format-group'));
     if (value('meld-blinear-level-input') !== '6') add('--blinear-level', value('meld-blinear-level-input'));
   }
-  // The run took the cells the menu skipped; the engine keeps them from here.
-  if (!plan) skipCells = null;
   return f;
 }
 
-// What a job's cells belong to: the selection, the One World, whether a run builds in cells at all
-// (Advanced on, Parallel cells not Off) and the flags that cut it (--only-pieces and --skip-cells
-// number its cells). Leaves out the skip list it guards.
-export const cellsKey = (bbox, world) => {
+// A cell number only belongs to this selection, world, scale and cut. An auto cut of a
+// new job also depends on the RAM budget. Leave out the skip list this key guards.
+export const cellsKey = (bbox, world, savePath, worldScale) => {
   const flags = meldFlags({ oneWorld: true, java: true, plan: true, forKey: true });
   const cells = flags.some((f) => f.startsWith('--one-world-workers='));
-  return `${bbox}|${world}|${cells}|${flags.filter((f) => /^--(unit-regions|margin-regions|snap-regions|plan-mask|origin)=/.test(f))}`;
+  const auto = flags.includes('--unit-regions=auto');
+  const cut = flags.filter((f) => /^--(unit-regions|margin-regions|snap-regions|plan-mask|origin)=/.test(f)
+    || (auto && f.startsWith('--ram-budget-mb=')));
+  return `${bbox}|${world}|${cells}|${JSON.stringify([savePath, worldScale, cut])}`;
 };
 
 // meldFlags in reverse: each flag a job kept, and the control it came from, with the control's
@@ -300,36 +317,63 @@ export function jobFits(flags) {
   });
 }
 
-// Selects `bounds` ([south, west, north, east]) exactly, with no ring around it.
-export const selectBounds = (bounds) => postToMap({ type: 'setBbox', bounds });
+// The same rectangle can still carry a different outline. Resume waits for the map to
+// replace that selection before restoring the job's own mask.
+let selectionRequest = 0, selectionApplied = 0;
+export function selectBounds(bounds) {
+  const request = ++selectionRequest;
+  postToMap({ type: 'setBbox', bounds, request });
+  return () => selectionApplied === request && selectionRequest === request;
+}
 
 // The outline drawn or picked on the map, as the file `--plan-mask` reads ('' for none): a
 // job in pieces then builds only the pieces it touches.
 let maskPath = '';
 let maskSeq = 0;
+let maskWrite = null;
+let writingMask = false;
+let maskError = '';
 // The selection a job's kept outline was put back on (Resume, Rebuild); it goes with that selection.
 let maskArea = '';
 export const hasPlanMask = () => Boolean(maskPath);
+export const planMaskReady = () => !writingMask && !maskError;
 export function useJobMask(path, area) {
   maskSeq++;
+  writingMask = false;
+  maskError = '';
   maskPath = path;
   maskArea = area;
   schedulePlan();
 }
 export async function setPlanMask(geojson) {
   const seq = ++maskSeq;
-  maskArea = '';
+  maskArea = maskPath = maskError = '';
+  writingMask = Boolean(geojson);
   let path = '';
   let error = '';
   if (geojson) {
+    // Invalidate the previous plan before awaiting the file. A delayed or failed
+    // write must never offer to build the entire unmasked rectangle.
+    schedulePlan();
+    // Rust removes the previous temporary file when it writes a new one.
+    // Serialize writes so a slow request cannot delete a newer outline.
+    if (maskWrite) {
+      await maskWrite.catch(() => {});
+      if (seq !== maskSeq) return '';
+    }
     try {
-      path = await call('gui_write_plan_mask', { geojson: JSON.stringify(geojson) });
+      maskWrite = Promise.resolve(call('gui_write_plan_mask', { geojson: JSON.stringify(geojson) }));
+      path = await maskWrite;
     } catch (e) {
       error = String(e);
       window.arnisLog?.('warn', `Outline not used: ${e}`);
+    } finally {
+      maskWrite = null;
     }
   }
   if (seq !== maskSeq) return '';
+  writingMask = false;
+  maskError = error;
   maskPath = path || '';
   schedulePlan();
   return error;
@@ -342,6 +386,8 @@ export async function setPlanMask(geojson) {
 const pieces = new Map();
 let paused = false;
 let running = false;
+// Download now uses a scratch job. Keep the world's cells for when it finishes.
+let prewarmRun = null;
 // Whether the overlap border is drawn (the Show overlap button).
 let halo = false;
 // What the pieces belong to (selection and world): a different one makes them, and Retry, stale.
@@ -365,7 +411,7 @@ const STATE_TEXT = {
 };
 
 // What the map draws; the words are localized here because the map has no language of its own.
-const outlines = () =>
+const outlines = () => prewarmRun ? [] :
   [...pieces].map(([i, p]) => {
     const [key, fallback] = STATE_TEXT[p.state] || STATE_TEXT.queued;
     return {
@@ -390,6 +436,7 @@ const canRetry = (p) => !running && (p.state === 'failed' || p.state === 'stoppe
 
 // Under the bar: "2 failed", only above 0 (the title and the bar say the rest).
 export function failedLine() {
+  if (prewarmRun) return '';
   const n = [...pieces.values()].filter((p) => p.state === 'failed').length;
   return n ? tp('run_failed', '{n} failed', n) : '';
 }
@@ -402,7 +449,7 @@ let headCell = -1;
 
 // The bar's tooltip: "3:12 elapsed · 4 running" (the estimate is on the bar itself).
 function barTip() {
-  if (!running || !runStart) return '';
+  if (!running || prewarmRun || !runStart) return '';
   const s = Math.floor((Date.now() - runStart) / 1000);
   const clock = `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
   return t('run_tip', '{elapsed} elapsed · {running} running', { elapsed: clock, running: [...pieces.values()].filter((p) => RUNNING.has(p.state)).length });
@@ -474,6 +521,10 @@ export function initRunControls({ invoke, post, start, localize, key = () => '',
   window.addEventListener('message', (event) => {
     const m = event.data;
     if (!m || event.source !== mapWindow()) return;
+    if (m.type === 'bboxApplied') {
+      selectionApplied = m.request;
+      return;
+    }
     if (m.type === 'cellsPicked') {
       if (legendOpen) showPlan(...shown); // the card's selected-cells row follows the selection
       return;
@@ -534,10 +585,12 @@ export function initCellMenu() {
 
 // Skip or Include before a run, or on the outlines a finished job left: the next run takes them.
 function skipLocal(list, include) {
-  const set = new Set(drawn.filter((p) => p.state === 'omitted').map((p) => p.i));
+  // The old outlines can be gone before the new plan is drawn.
+  const key = keyOf();
+  const set = new Set(skipCells && skipKey === key ? skipCells : drawn.filter((p) => p.state === 'omitted').map((p) => p.i));
   list.forEach((i) => (include ? set.delete(i) : set.add(i)));
   skipCells = set;
-  skipKey = keyOf();
+  skipKey = key;
   if (pieces.size) {
     list.forEach((i) => pieces.has(i) && (pieces.get(i).state = include ? 'queued' : 'omitted'));
     postToMap({ type: 'pieceOutlines', pieces: outlines() });
@@ -556,12 +609,26 @@ const runsCells = () => startReady() && isPiecesJob() && (!pieces.size || keyOf(
 // runs Skip, Include and Retry are the next run's, and Rebuild and Remove delete built land
 // first, after the hold. `deps` are for tests.
 export async function cellAction(action, cells, deps = {}) {
+  if (prewarmRun) return;
   const list = [...new Set(cells)].sort((a, b) => a - b);
   const { call: invoke = call, ask = askCells, live = running, world: worldPath = world, job = cellsJob, after = afterRemove, runs = runsCells } = deps;
   if (!list.length) return;
   try {
-    if (globalThis.arnisCells.confirm.has(action) && !(await ask(action, list))) return;
-    if (live) {
+    if (globalThis.arnisCells.confirm.has(action)) {
+      if (live) return;
+      // The map and project picker remain live during the hold. A cell index is local
+      // to its job and must never be used to delete land in another selection.
+      const path = worldPath(), name = job(), key = keyOf();
+      const changed = () => running || path !== worldPath() || name !== job() || key !== keyOf();
+      if (!(await ask(action, list))) return;
+      // Rebuild removes the land first: only when the run after it builds these cells again.
+      if (changed() || (action === 'rebuild' && !runs())) return say(t('cell_ignored', '{n} could not be changed.', { n: list.length }));
+      const [command, args] = globalThis.arnisCells.calls('remove', list, path, name)[0];
+      // Remove redraws the world's LOD caches without the land; Rebuild leaves that to its run.
+      const report = await invoke(command, { ...args, redrawLods: action === 'remove' });
+      say(removedLine(report), false);
+      if (!changed()) after(list, action === 'rebuild');
+    } else if (live) {
       let result;
       for (const [command, args] of globalThis.arnisCells.calls(action, list)) { const r = await invoke(command, args); result ??= r; }
       const missed = (result?.ignored || []).filter((i) => list.includes(i)).length;
@@ -570,14 +637,6 @@ export async function cellAction(action, cells, deps = {}) {
       skipLocal(list, action === 'include');
     } else if (action === 'retry') {
       retry(list.map((i) => i + 1));
-    } else {
-      // Rebuild removes the land first: only when the run after it builds these cells again.
-      if (action === 'rebuild' && !runs()) return say(t('cell_ignored', '{n} could not be changed.', { n: list.length }));
-      const [command, args] = globalThis.arnisCells.calls('remove', list, worldPath(), job())[0];
-      // Remove redraws the world's LOD caches without the land; Rebuild leaves that to its run.
-      const report = await invoke(command, { ...args, redrawLods: action === 'remove' });
-      say(removedLine(report), false);
-      after(list, action === 'rebuild');
     }
   } catch (e) {
     say(String(e));
@@ -623,6 +682,16 @@ const RETRYABLE = new Set(['failed', 'stopped', 'queued']);
 
 // A piece record from the backend. A retry keeps the pieces it does not rebuild.
 export function notePiece(piece) {
+  // Only a download that actually runs in cells supports Pause and Stop. Its
+  // records must neither replace the world's cells nor consume pending skips.
+  if (prewarmRun) {
+    prewarmRun.hasCells = true;
+    return;
+  }
+  // A refused start (e.g. invalid settings) never reaches a piece. Keep the
+  // user's omissions for their retry until the engine actually takes over.
+  if (submittedSkips && submittedSkips === skipCells) skipCells = null;
+  submittedSkips = null;
   if (!runStart) runStart = Date.now();
   const was = pieces.get(piece.piece);
   // A cell left out by --skip-cells is not one that was already built.
@@ -694,9 +763,10 @@ function forgetPieces() {
 
 // `running` is whether a generation is under way. Pause and Stop belong to a running job,
 // Retry to a finished one that left pieces behind.
-export function showRunControls(isRunning) {
+export function showRunControls(isRunning, prewarm = false) {
   const wasRunning = running;
   running = isRunning;
+  if (wasRunning !== running) prewarmRun = running && prewarm ? { hasCells: false } : null;
   // Cells whose job the window would not run again (Advanced or Parallel cells went off) end with the run.
   if (wasRunning && !running && pieces.size && keyOf() !== jobKey) forgetPieces();
   // The hint to click a failed piece comes and goes with the run.
@@ -709,8 +779,9 @@ export function showRunControls(isRunning) {
   if (wasRunning && !running) schedulePlan(true);
   // Expand is for between runs.
   el('plan-expand-button').classList.toggle('is-running', running);
-  const unfinished = [...pieces.values()].some((p) => RETRYABLE.has(p.state));
-  el('run-controls').hidden = pieces.size === 0 || !(running || unfinished);
+  const unfinished = !prewarmRun && [...pieces.values()].some((p) => RETRYABLE.has(p.state));
+  el('run-controls').hidden = prewarmRun ? !prewarmRun.hasCells : pieces.size === 0 || !(running || unfinished);
+  el('run-halo-toggle').hidden = !!prewarmRun;
   el('run-pause-button').hidden = el('run-stop-button').hidden = !running;
   el('run-retry-button').hidden = running || !unfinished;
   // A run that ends while held must not leave the backend held for the next one.
@@ -753,15 +824,19 @@ export function initJobPlan({ request, changed = () => {}, stretch = () => null 
 function planWanted() {
   const req = on('advanced-meld-features-toggle') && !running ? planRequest() : null;
   const flags = req ? meldFlags({ oneWorld: true, java: true, plan: true }) : [];
-  return { req, flags, key: req ? JSON.stringify([req, flags]) : '' };
+  return { req, flags, key: req ? JSON.stringify([req, flags, writingMask, maskError]) : '' };
 }
 
 // `fresh` asks again even for an unchanged request: the world under it changed. A changed
 // request clears the old plan from the map at once and drops any answer still on its way.
 export function schedulePlan(fresh = false) {
   refreshStretch();
-  if (fresh) planKey = planAnswered = '';
-  if (planWanted().key !== planKey) {
+  refreshDataPlan();
+  if (fresh || planWanted().key !== planKey) {
+    // The old answer and any request still in flight are both invalid. If the setting
+    // changes back before the timer fires, the original plan must be asked for again.
+    planKey = null;
+    planAnswered = '';
     planSeq++;
     // A running job keeps its "Builds in n pieces" line.
     if ((lastPlan || planPending()) && !running) {
@@ -788,9 +863,9 @@ export function selectWithRing(bounds, oneWorld, skipBuilt = false) {
     changed.push(t(key, fallback));
   };
   // Without One World they would only wait, saved, for the day it is turned on.
-  if (oneWorld) {
+  if (oneWorld && !el('meld-workers-select')?.disabled) {
     if (!value('meld-workers-select')) set('meld-workers-select', 'value', 'auto', 'meld_workers', 'Parallel cells');
-    if (value('meld-margin-input') === '0') set('meld-margin-input', 'value', '1', 'meld_margin', 'Margin Regions');
+    if (Number(el('meld-margin-input').value) < 1) set('meld-margin-input', 'value', '1', 'meld_margin', 'Margin Regions');
     if (skipBuilt) set('meld-skip-built-toggle', 'checked', true, 'meld_skip_built', 'Skip Built Cells');
   }
   postToMap({ type: 'setBbox', bounds });
@@ -972,10 +1047,10 @@ function legendCard() {
   return card;
 }
 
-// Cells the run generates again over land the world already has: not this job's finished cells,
-// nor the ones left out, nor the ones Skip Built skips (every chunk is there).
-export const overlapCells = (units, skipBuilt) =>
-  units.filter((u) => u.existing_chunks > 0 && !u.done && !u.skip && !(skipBuilt && u.existing_chunks >= u.chunks)).length;
+// Only the coordinator knows whether a full set of chunks is safe to skip.
+// An interrupted job may have left every chunk present but only some rebuilt.
+export const overlapCells = (units) =>
+  units.filter((u) => u.existing_chunks > 0 && !u.done && !u.skip && !u.skip_built).length;
 
 async function updatePlan() {
   const { req, flags, key } = planWanted();
@@ -992,7 +1067,9 @@ async function updatePlan() {
     return;
   }
   let plan;
+  if (writingMask) return showPlan([]);
   try {
+    if (maskError) throw maskError;
     plan = await call('gui_plan_job', { ...req, flags });
   } catch (e) {
     if (seq !== planSeq) return;
@@ -1007,7 +1084,7 @@ async function updatePlan() {
   const done = units.filter((u) => u.done).length;
   // `done`: how much of this job an earlier run built (main.js says "Resume (n of m)").
   // `overlap`: what the hold warns of; one plain run has no cells, so main's question asks instead.
-  const overlap = plan.single === true ? 0 : overlapCells(units, on('meld-skip-built-toggle'));
+  const overlap = plan.single === true ? 0 : overlapCells(units);
   planAnswered = key;
   lastPlan = { n: units.length, w: e.workers, done, overlap, single: plan.single === true, job: plan.job };
   onPlan();
@@ -1035,7 +1112,7 @@ async function updatePlan() {
   // A job's own outlines (running, or left to retry) stay until they go stale.
   if (pieces.size) return;
   const planned = units.map((u) => {
-    const state = u.done ? 'done' : u.skip ? 'omitted' : on('meld-skip-built-toggle') && u.existing_chunks >= u.chunks ? 'skipped' : 'planned';
+    const state = u.done ? 'done' : u.skip ? 'omitted' : u.skip_built ? 'skipped' : 'planned';
     const [key, fallback] = STATE_TEXT[state];
     return {
       i: u.index, n: u.index + 1, state, ring: u.ring, bounds: u.bbox.split(',').map(Number),
@@ -1153,55 +1230,76 @@ const SOURCE_NAMES = { osm: 'Map data', elevation: 'Elevation', land_cover: 'Lan
 // a Download & Bake start and end.
 // Plans the shown Download Plan again, as when Align's turn arrives after it was made.
 let planAgain = () => {};
-export function refreshDataPlan() {
-  planAgain();
+export function refreshDataPlan(force = false) {
+  planAgain(force);
 }
 
-export function initDataPanel({ invoke, area, plan, prefetch, baking = () => {} }) {
+export function initDataPanel({ invoke, area, plan, prefetch, baking = () => {}, earth = () => true }) {
   const needArea = () => t('meld_select_area', 'Select an area on the map first.');
   const list = el('meld-prepare-list');
   const out = el('meld-plan-out');
-  const folder = () => value('meld-archive-folder-input');
+  // Preparing an archive still uses its chosen destination if another source is active.
+  const folder = () => el('meld-archive-folder-input').value.trim();
   const say = (box, text) => lines(box, [[text, '']]);
+  const prepare = el('meld-prepare-check');
+  const stop = el('meld-prepare-stop');
+  const bake = el('meld-prepare-bake');
+  const show = el('meld-plan-show');
+  const download = el('meld-plan-download');
+  let bakeActive = false;
+  let downloading = '';
+  const buttons = () => {
+    prepare.disabled = bake.disabled = !earth() || bakeActive;
+    show.disabled = download.disabled = !earth() || !!downloading;
+  };
+  buttons();
   invoke('gui_default_archive_folder')
-    .then((dir) => { defaultArchive = dir || ''; })
+    .then((dir) => { defaultArchive = dir || ''; refreshDataPlan(); })
     .catch(() => {});
 
-  el('meld-prepare-check').addEventListener('click', async () => {
+  let preparing = null;
+  const prepareRequest = () => ({ bboxText: area(), folder: folder() });
+  prepare.addEventListener('click', async () => {
+    if (!earth() || bakeActive) return;
     if (!area()) return say(list, needArea());
+    const request = prepareRequest();
+    preparing = request;
     say(list, t('meld_asking_geofabrik', 'Asking Geofabrik...'));
     try {
-      const p = await invoke('gui_prepare_plan', { bboxText: area(), folder: folder() });
+      const p = await invoke('gui_prepare_plan', request);
+      if (request !== preparing) return;
       const rows = p.extracts.map((e) => [e.baked ? t('meld_baked', '{name} (baked)', { name: e.name }) : e.name, t('meld_extract_sizes', '{download} download, {archive} archive', { download: mb(e.bytes), archive: mb(e.archive_bytes) })]);
       rows.push([t('meld_archive_folder_line', 'Archive folder'), p.folder]);
       if (p.free_bytes != null) rows.push([t('meld_free_peak', 'Free space / peak during the bake'), `${mb(p.free_bytes)} / ${mb(p.peak_bytes)}`]);
       if (p.uncovered_points) rows.push([t('meld_uncovered', 'Not covered by any country (open sea)'), t('meld_points', '{n} points', { n: p.uncovered_points })]);
       lines(list, rows);
     } catch (e) {
-      say(list, t('plan_error', 'Could not plan this selection: {error}', { error: e }));
+      if (request === preparing) say(list, t('plan_error', 'Could not plan this selection: {error}', { error: e }));
     }
   });
 
-  const stop = el('meld-prepare-stop');
-  const bake = el('meld-prepare-bake');
   bake.addEventListener('click', async () => {
+    if (!earth() || bakeActive) return;
     if (!area()) return say(list, needArea());
     // One bake at a time: a second click would be refused and take Stop away from the first.
-    bake.disabled = true;
+    preparing = prepareRequest();
+    bakeActive = true;
+    buttons();
     stop.hidden = false;
     baking(true);
     say(list, t('meld_baking', 'Baking: the progress is on the main bar.'));
     try {
       const done = await invoke('gui_bake_archive', {
-        bboxText: area(), folder: folder(), flags: plan().flags,
+        ...preparing, flags: plan().flags,
       });
       say(list, done ? t('meld_bake_done', 'The local archive is ready. Pick Local Archive as the OSM Data Source to use it.') : t('meld_bake_stopped', 'Stopped. Finished countries are kept.'));
     } catch (e) {
       say(list, t('meld_bake_error', 'Could not bake: {error}', { error: e }));
     }
     stop.hidden = true;
-    bake.disabled = false;
+    bakeActive = false;
     baking(false);
+    refreshDataPlan(true);
   });
   stop.addEventListener('click', () => invoke('gui_cancel_bake'));
 
@@ -1209,60 +1307,106 @@ export function initDataPanel({ invoke, area, plan, prefetch, baking = () => {} 
   let cacheRoot = '';
   const showPath = () => {
     el('meld-plan-path').textContent = cacheRoot ? t('meld_cache_path', 'Files are kept in {path}', { path: cacheRoot }) : '';
-    where.hidden = !cacheRoot;
+    where.hidden = !cacheRoot || !earth();
   };
   // The path line is built from a stored path, so a language switch only redraws it.
   window.addEventListener('arnis-localized', showPath);
   let shown = false;
-  const check = async (ready = false) => {
-    if (!area()) return say(out, needArea());
+  let current = null;
+  let timer;
+  // The disk estimate is for a rectangle. Download now can instead warm
+  // individual cells, and it also caches the selected high-detail models.
+  // Keep the extra identity local, out of the disk-only command's arguments.
+  const request = () => {
+    const args = { bboxText: area(), ...plan() };
+    const target = keyOf();
+    const skipped = skipCells && skipKey === target ? [...skipCells] : null;
+    const key = JSON.stringify([args, target, skipped, planMaskReady(), value('meld-workers-select'),
+      enabledToggle('meld-skip-built-toggle'), enabledToggle('use-3d-toggle')]);
+    return { args, key };
+  };
+  const check = async (readyFor = '') => {
+    if (!earth() || downloading) return;
+    clearTimeout(timer);
     shown = true;
+    const wanted = request();
+    current = wanted;
+    if (!wanted.args.bboxText) return say(out, needArea());
     try {
-      const p = await invoke('gui_data_plan', { bboxText: area(), ...plan() });
+      const p = await invoke('gui_data_plan', wanted.args);
+      if (current !== wanted) return;
       const rows = p.items.map((i) => {
         const name = t(`data_source_${i.source}`, SOURCE_NAMES[i.source] || i.source);
         if (!i.total) return [name, t('meld_size_unknown', 'size unknown')];
         return [t('meld_cached', '{source}: {cached} of {total} cached', { source: name, cached: i.cached, total: i.total }), i.missing_bytes != null ? (i.missing_bytes > 0 ? t('meld_to_download', '{size} to download', { size: mb(i.missing_bytes) }) : '') : t('meld_size_unknown', 'size unknown')];
       });
       if (p.free_bytes != null) rows.push([t('meld_free_space', 'Free space'), mb(p.free_bytes)]);
-      if (ready) rows.unshift([t('meld_ready_offline', 'Ready to build offline.'), '']);
+      if (readyFor === wanted.key && wanted.key === request().key) {
+        rows.unshift([t('meld_ready_offline', 'Ready to build offline.'), '']);
+      }
       lines(out, rows.length ? rows : [[t('meld_nothing_to_download', 'Nothing to download.'), '']]);
       cacheRoot = p.cache_root || '';
       showPath();
     } catch (e) {
-      say(out, t('plan_error', 'Could not plan this selection: {error}', { error: e }));
+      if (current === wanted) say(out, t('plan_error', 'Could not plan this selection: {error}', { error: e }));
     }
   };
-  el('meld-plan-show').addEventListener('click', () => check());
-  planAgain = () => { if (shown && !prefetching) check(); };
+  show.addEventListener('click', () => check());
+  // Only the disk-only plan refreshes automatically. A changed area invalidates
+  // a country lookup, but never starts another network request by itself.
+  planAgain = (force) => {
+    buttons();
+    if (!bakeActive && (!earth() || (preparing && JSON.stringify(preparing) !== JSON.stringify(prepareRequest())))) {
+      preparing = null;
+      list.hidden = true;
+    }
+    if (earth()) {
+      if (!shown || downloading) return;
+      if (!force && current && current.key === request().key) return;
+    }
+    clearTimeout(timer);
+    current = null;
+    cacheRoot = '';
+    out.hidden = where.hidden = true;
+    if (earth()) timer = setTimeout(check, 250);
+  };
   el('meld-plan-open').addEventListener('click', () => cacheRoot && invoke('gui_show_in_folder', { path: cacheRoot }).catch(() => {}));
 
   // Download now: a run with --prewarm fills the caches and writes no world. The run's own
   // progress lines come through the window's progress-update event.
-  let prefetching = false;
   const listen = window.__TAURI__?.event?.listen;
   if (listen) {
     listen('progress-update', (e) => {
       const m = e.payload && e.payload.message;
-      if (!prefetching || !m || e.payload.piece) return;
+      if (!downloading || !m || e.payload.piece) return;
       // Same text as the main status line (a fallback notice is translated).
       if (m.startsWith('Done!')) {
-        prefetching = false;
-        check(true);
+        const finished = downloading;
+        downloading = '';
+        buttons();
+        check(finished);
       } else {
-        if (/^(Error!|Stopped)/.test(m)) prefetching = false;
-        say(out, progressText(e.payload).text);
+        if (/^(Error!|Stopped)/.test(m)) {
+          downloading = '';
+          buttons();
+        }
+        if (earth()) say(out, progressText(e.payload).text);
       }
     });
   }
-  el('meld-plan-download').addEventListener('click', async () => {
+  download.addEventListener('click', async () => {
+    if (!earth() || downloading) return;
     if (!area()) return say(out, needArea());
     // Set before the run starts so its first lines are caught; cleared when Start refused.
-    prefetching = true;
+    clearTimeout(timer);
+    current = null;
+    downloading = request().key;
+    buttons();
     say(out, t('meld_downloading', 'Downloading. Progress shows on the main bar.'));
     if (!(await prefetch())) {
-      prefetching = false;
-      check();
+      downloading = '';
+      buttons();
+      await check();
     }
   });
 }
@@ -1311,20 +1455,26 @@ export function projectJob(w) {
 // west, north, east]) is selected, its kept outline put back, and the run starts once the map
 // reports the same area. A job without an area (an old one), or a map that never shows it, only
 // restores the settings and tells the user to pick one.
-export async function resumeJob(job, rebuild, { select = selectBounds, current, start, noArea, mask = useJobMask, wait = (ms) => new Promise((r) => setTimeout(r, ms)) }) {
+export async function resumeJob(job, rebuild, {
+  select = selectBounds, current, start, noArea, active = () => true,
+  mask = useJobMask, wait = (ms) => new Promise((r) => setTimeout(r, ms)),
+}) {
+  if (!active()) return;
   applyFlags(job.settings, rebuild);
   const b = Array.isArray(job.bbox) ? job.bbox.map(Number) : [];
   if (b.length !== 4 || !b.every(Number.isFinite)) return noArea();
-  select(b);
+  const applied = select(b);
   for (let i = 0; i < 80; i++) {
+    if (!active()) return;
     const now = (current() || '').split(/[\s,]+/).map(Number);
-    if (now.length === 4 && now.every((v, k) => Math.abs(v - b[k]) < 1e-4)) {
+    if ((!applied || applied()) && now.length === 4 && now.every((v, k) => Math.abs(v - b[k]) < 1e-6)) {
       if (job.mask) mask(job.mask, current());
+      else if (hasPlanMask() || writingMask || maskError) mask('', '');
       return start();
     }
     await wait(50);
   }
-  noArea();
+  if (active()) noArea();
 }
 
 // `resume(world, job, rebuild)` starts a job again with its settings; without it (or without
@@ -1350,10 +1500,13 @@ export function initProjects({ invoke, savePath, scale, open, available = () => 
     span.textContent = s;
     return span;
   };
+  let selection = 0;
   const pick = async (name, expand) => {
+    const request = ++selection;
     localStorage.setItem('arnis-one-world-name', name);
     localStorage.setItem('arnis-one-world-picked', '1');
     await open(name, expand);
+    return request === selection;
   };
 
   // A thumbnail is asked for when its card scrolls into view; no image leaves the placeholder.
@@ -1414,26 +1567,31 @@ export function initProjects({ invoke, savePath, scale, open, available = () => 
   const titles = new Map();
   const misses = () => { try { return JSON.parse(localStorage.getItem(MISS_KEY) || '{}'); } catch (_) { return {}; } };
   let filling = false;
-  async function fillPlaces(worlds) {
+  async function fillPlaces(worlds, root) {
     // Offline Mode means no request leaves, this one included.
-    if (filling || on('meld-offline-toggle')) return;
+    const active = () => root === savePath() && !on('meld-offline-toggle');
+    if (filling || !active()) return;
     filling = true;
     let first = true;
     try {
       for (const w of worlds) {
         if (w.place_name !== null || w.locked) continue;
-        const path = w.world_path || `${savePath()}/${w.name}`;
+        const path = w.world_path || `${root}/${w.name}`;
         if (Date.now() - (misses()[path] || 0) < MISS_MS) continue;
         let name = '';
         try {
           const b = Array.isArray(w.bbox) && w.bbox.length === 4 && w.bbox.every(Number.isFinite) ? w.bbox : null;
           if (b) {
             if (!first) await pause(1100);
+            // Either setting can change between lookups, including during
+            // the delay. Leave unasked worlds eligible for a later refresh.
+            if (!active()) return;
             first = false;
             name = await geocode((b[0] + b[2]) / 2, (b[1] + b[3]) / 2, placeZoom(b));
           }
-          if (name) await invoke('gui_set_place_name', { worldPath: path, placeName: name });
+          if (name && active()) await invoke('gui_set_place_name', { worldPath: path, placeName: name });
         } catch (_) { name = ''; }
+        if (!active()) return;
         if (name) {
           w.place_name = name;
           titles.get(path)?.append(text('projects-place', name));
@@ -1449,7 +1607,7 @@ export function initProjects({ invoke, savePath, scale, open, available = () => 
   // The folder and the name inside level.dat change together in the engine; a refusal comes back
   // as text and is shown beside the field.
   const PENCIL = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 17.25V21h3.75L17.81 9.94l-3.75-3.75zm17.71-10.04a1 1 0 0 0 0-1.42l-2.5-2.5a1 1 0 0 0-1.42 0l-1.83 1.83 3.75 3.75z"/></svg>';
-  function renameField(w, title) {
+  function renameField(w, title, root, editable) {
     const before = [...title.children];
     const from = w.name;
     const input = document.createElement('input');
@@ -1463,14 +1621,18 @@ export function initProjects({ invoke, savePath, scale, open, available = () => 
     const cancel = () => { if (!ended) { ended = true; title.replaceChildren(...before); } };
     const commit = async () => {
       const name = input.value.trim();
-      if (!name || name === from) return cancel();
+      if (ended || !editable() || !name || name === from) return cancel();
+      if (input.readOnly) return;
+      input.readOnly = true;
       try {
-        const folder = (await invoke('gui_rename_world', { savePath: savePath(), oldName: from, newName: name })) || name;
+        const folder = (await invoke('gui_rename_world', { savePath: root, oldName: from, newName: name })) || name;
         ended = true;
+        if (root !== savePath()) return;
         try { if (localStorage.getItem('arnis-one-world-name') === from) localStorage.setItem('arnis-one-world-name', folder); } catch (_) { /* not kept */ }
         if (renamed) renamed(from, folder);
         await refresh();
       } catch (e) {
+        input.readOnly = false;
         err.textContent = String((e && e.message) || e);
       }
     };
@@ -1527,18 +1689,22 @@ export function initProjects({ invoke, savePath, scale, open, available = () => 
     const submit = async () => {
       const name = input.value.trim();
       if (!name) return input.focus?.();
-      if (make.disabled) return;
+      if (make.disabled || card !== draft) return;
       if (newOff()) return closeDraft();
       make.disabled = true;
       err.textContent = '';
+      const root = savePath();
+      const request = ++selection;
       let folder;
       try {
-        folder = (await invoke('gui_new_one_world_name', { savePath: savePath(), name })) || name;
+        folder = (await invoke('gui_new_one_world_name', { savePath: root, name })) || name;
       } catch (e) {
         make.disabled = false;
         err.textContent = String((e && e.message) || e);
         return;
       }
+      if (card !== draft) return;
+      if (request !== selection || root !== savePath() || newOff()) return closeDraft();
       try {
         localStorage.setItem('arnis-one-world-name', folder);
         localStorage.setItem('arnis-one-world-picked', 'new');
@@ -1570,13 +1736,20 @@ export function initProjects({ invoke, savePath, scale, open, available = () => 
   let listing = 0;
   async function refresh() {
     const seq = ++listing;
+    const root = savePath();
     let worlds = [];
-    try { worlds = savePath() ? (await invoke('gui_list_one_worlds', { savePath: savePath() })) || [] : []; } catch (e) { console.error(e); }
-    if (seq !== listing) return;
+    try { worlds = root ? (await invoke('gui_list_one_worlds', { savePath: root })) || [] : []; } catch (e) { console.error(e); }
+    if (seq !== listing || root !== savePath()) return;
     // The cards drawn before go: their pending thumbnails with them.
     seen?.disconnect();
     loaders.clear();
     const rows = worlds.map((w) => {
+      // A hold can finish after a redraw, even in a different saves folder
+      // with identically named projects. Bind actions to the listed folder.
+      const worldPath = w.world_path || `${root}/${w.name}`;
+      const unlocked = () => root === savePath() && !w.locked && !busy() && !upkeeping.has(worldPath);
+      const editable = () => seq === listing && unlocked();
+      const pickRow = (expand) => editable() && available() && (!expand || canRun()) && pick(w.name, expand);
       const row = document.createElement('div');
       row.className = 'projects-row';
       const odd = w.scale != null && scale() != null && Math.abs(w.scale - scale()) > 1e-6;
@@ -1589,13 +1762,13 @@ export function initProjects({ invoke, savePath, scale, open, available = () => 
       pencil.innerHTML = PENCIL;
       pencil.title = t('projects_rename', 'Rename');
       pencil.setAttribute('aria-label', t('projects_rename', 'Rename'));
-      pencil.disabled = Boolean(w.locked || busy());
-      const edit = () => { if (!w.locked && !busy()) renameField(w, title); };
+      pencil.disabled = !editable();
+      const edit = () => { if (editable()) renameField(w, title, root, editable); };
       name.addEventListener('click', edit);
       pencil.addEventListener('click', edit);
       title.append(name, pencil);
       if (w.place_name) title.append(text('projects-place', w.place_name));
-      titles.set(w.world_path || `${savePath()}/${w.name}`, title);
+      titles.set(worldPath, title);
       const kids = [
         thumb(w),
         title,
@@ -1606,15 +1779,18 @@ export function initProjects({ invoke, savePath, scale, open, available = () => 
       if (w.locked) kids.push(text('projects-meta is-warn', t('projects_in_use', 'In use')));
       // One World needs Java on Earth; a run holds every world.
       const off = !available();
-      const worldPath = w.world_path || `${savePath()}/${w.name}`;
-      const held = Boolean(w.locked || off || busy() || upkeeping.has(worldPath));
+      const held = off || !editable();
       const job = resume ? projectJob(w) : null;
       const acts = [];
       if (job && job.total > 0) {
         const lang = interfaceLocale();
         const n = (x) => { try { return Number(x).toLocaleString(lang); } catch (_) { return String(x); } };
         if (!job.finished) kids.push(text('projects-meta', t('projects_cells', '{done} / {total} cells', { done: n(job.done), total: n(job.total) })));
-        const go = async (rebuild) => { await pick(w.name, false); await resume(w, job, rebuild); };
+        const go = async (rebuild) => {
+          if (!canRun() || !(await pickRow(false))) return;
+          // Opening can refresh the list. Recheck the target after the wait.
+          if (unlocked() && available() && canRun()) await resume(w, job, rebuild);
+        };
         // Without its outline the job would run again as a new, larger one.
         const lost = Boolean(job.masked && !job.mask);
         // Settings the controls cannot take would run as another job.
@@ -1635,12 +1811,15 @@ export function initProjects({ invoke, savePath, scale, open, available = () => 
         if (why) b.title = why;
         acts.push(b);
       }
-      acts.push(button('projects_open', 'Open', held, () => pick(w.name, false)));
-      acts.push(button('projects_expand', 'Expand', held, () => pick(w.name, true)));
+      acts.push(button('projects_open', 'Open', held, () => pickRow(false)));
+      const expand = button('projects_expand', 'Expand', held || !canRun(), () => pickRow(true));
+      if (!canRun()) expand.title = t('projects_live_off', 'Not while One World is set to Live.');
+      acts.push(expand);
       if (off) acts.slice(-2).forEach((b) => { b.title = t('one_world_desc_on', 'Each area joins one growing world at its real position.'); });
       if (upkeep) {
         const running = upkeeping.has(worldPath);
         const up = button('projects_upkeep', 'Light & LODs', held, async () => {
+          if (!editable() || !available()) return;
           const want = upkeep();
           if (!(want.light || want.voxy || want.dh)) {
             const names = [t('bake_lighting', 'Bake lighting'), t('voxy_lod', 'Pre-generate Voxy LOD'), t('dh_lod', 'Pre-generate Distant Horizons LOD')];
@@ -1665,19 +1844,21 @@ export function initProjects({ invoke, savePath, scale, open, available = () => 
         acts.push(up);
       }
       // Held like Rebuild; the world goes to the system trash, where it can still be restored.
-      const del = button('projects_delete', 'Delete', Boolean(w.locked || busy() || upkeeping.has(worldPath)), () => {});
+      const del = button('projects_delete', 'Delete', !editable(), () => {});
       del.classList.add('projects-hold', 'projects-delete');
       del.title = t('projects_delete_tip', 'Hold to move this world to the trash. It can be restored from there.');
       globalThis.arnisHold(del, async () => {
+        if (!editable()) return;
         del.disabled = true;
         row.querySelector('.projects-error')?.remove();
         try {
-          await invoke('gui_trash_one_world', { savePath: savePath(), worldName: w.name });
+          await invoke('gui_trash_one_world', { savePath: root, worldName: w.name });
         } catch (e) {
           del.disabled = false;
           row.append(errorLine(String((e && e.message) || e)));
           return;
         }
+        if (root !== savePath()) return;
         if (trashed) trashed(w.name);
         await refresh();
         newButton?.focus?.();
@@ -1699,7 +1880,7 @@ export function initProjects({ invoke, savePath, scale, open, available = () => 
     }
     shown = rows;
     show();
-    fillPlaces(worlds);
+    fillPlaces(worlds, root);
   }
   return refresh;
 }
@@ -1715,10 +1896,11 @@ export const typedGroundLevel = (text) => {
 };
 
 // The level a run sends and why the field is greyed: a One World keeps its own, and off Earth or on One World terrain it changes nothing.
-export function groundLevelFor({ advanced, typed, earth, oneWorld, terrain, world }) {
+export function groundLevelFor({ advanced, typed, earth, oneWorld, terrain, world, disasters = false }) {
   if (oneWorld && world && world.exists && typeof world.ground_level === 'number') return { level: world.ground_level, why: 'reason_world_set' };
   const why = !earth ? 'reason_earth' : oneWorld && terrain ? 'reason_not_one_world' : null;
-  return { level: advanced && !why ? typedGroundLevel(typed) : DEFAULT_GROUND_LEVEL, why };
+  const level = advanced && !why ? typedGroundLevel(typed) : DEFAULT_GROUND_LEVEL;
+  return { level: disasters ? Math.max(level, DISASTER_GROUND_LEVEL) : level, why };
 }
 
 // Why the typed angle and Align to Streets are greyed, as validate_args refuses them: a One World

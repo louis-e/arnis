@@ -363,6 +363,12 @@ fn gui_live_info(save_path: String, world_name: String) -> LiveInfo {
         status,
         error: None,
     };
+    // Loading the release list can refresh the server manifest over the
+    // network, even if the player has not pressed Play yet.
+    if crate::net::offline_mode() {
+        info.error = Some("Turn off Offline Mode to play Live.".into());
+        return info;
+    }
     match mojang::Manifest::load(&dir) {
         Ok(manifest) => {
             info.last_played = mojang::game_dir(Path::new(&save_path))
@@ -441,12 +447,25 @@ struct LiveStartOptions {
     messages: crate::live::Messages,
 }
 
+/// The clock is explicit in the window. Selecting Moon or Mars already
+/// moves its slider to midnight, and the user may move it back to noon.
+fn apply_window_defaults(args: &mut Args) {
+    let time = args.world_time;
+    crate::args::apply_body_defaults(args);
+    args.world_time = time;
+    crate::args::apply_feature_needs(args);
+    crate::args::apply_season(args);
+}
+
 /// Starts live mode on the One World, from where the user marked or selected, or
 /// where the players left off.
 #[tauri::command(async)]
 fn gui_live_start(options: LiveStartOptions) -> Result<(), String> {
     use crate::live::server;
     use clap::Parser;
+    if crate::net::offline_mode() {
+        return Err("Turn off Offline Mode to play Live.".into());
+    }
     let mut slot = LIVE_SESSION.lock().unwrap_or_else(|e| e.into_inner());
     if slot.as_ref().is_some_and(|s| !s.is_finished()) {
         return Err("Live mode is already running.".to_string());
@@ -538,9 +557,7 @@ fn gui_live_start(options: LiveStartOptions) -> Result<(), String> {
     args.world_time = options.world_time.clamp(0, 23999);
     args.mob_spawning = crate::args::MobSpawning::from_str_lossy(&options.mob_spawning);
     args.timeout = Some(std::time::Duration::from_secs(40));
-    crate::args::apply_body_defaults(&mut args);
-    crate::args::apply_feature_needs(&mut args);
-    crate::args::apply_season(&mut args);
+    apply_window_defaults(&mut args);
     crate::args::validate_args(&args)?;
 
     let config = crate::live::Config {
@@ -1010,6 +1027,31 @@ fn spawn_marker(
         .filter(|p| bbox.contains(p) && shapes.is_none_or(|s| s.contains(p)))
 }
 
+/// Turn the world and keep its original frame for the north-up map preview.
+/// A manual angle applies even if the run loads no OpenStreetMap elements.
+fn turn_world_for_window(
+    angle: f64,
+    turned_area: Option<&TurnedArea>,
+    elements: &mut Vec<osm_parser::ProcessedElement>,
+    area: &mut XZBBox,
+    ground: &mut Ground,
+) -> Result<Option<(f64, XZBBox)>, String> {
+    if angle.abs() <= f64::EPSILON {
+        return Ok(None);
+    }
+    let angle = angle.clamp(-90.0, 90.0);
+    let before = area.clone();
+    let onto = turned_area
+        .map(|turned| turned.world_rect(area))
+        .transpose()?;
+    map_transformation::rotate::rotate_world_onto(angle, elements, area, ground, onto)
+        .map_err(|e| format!("Rotation failed: {e}"))?;
+    if turned_area.is_some() {
+        map_transformation::turned_area::clip_to_world(elements, area);
+    }
+    Ok(Some((angle, before)))
+}
+
 /// Turns the spawn placed on the unturned area with the world, in the options and a new level.dat.
 fn turn_spawn_with_world(
     args: &Args,
@@ -1118,7 +1160,7 @@ fn set_player_spawn_in_level_dat(
     Ok(())
 }
 
-// Puts the player on the world spawn column at terrain height + 3, after generation.
+// Puts the player on the spawn column above the generated surface.
 // `xzbbox` must be the box the world was generated from, post-rotation when a
 // rotation was applied, since `ground` is indexed against it.
 pub fn update_player_spawn_y_after_generation(
@@ -1191,7 +1233,8 @@ pub fn update_player_spawn_y_after_generation(
 
         ground.level(terrain_point) + 3 // Add 3 blocks above terrain for safety
     } else {
-        -61 // Default Y if no terrain
+        // Flat worlds can have a custom base or a higher floor for Disasters.
+        ground.base_level() + 1
     };
 
     // Update player position and world spawn point
@@ -1248,39 +1291,79 @@ struct TurnPreview {
     corners: Vec<(f64, f64)>,
 }
 
-/// The turned area a run would build for the selection. Align to Streets votes on the
-/// selection's buildings from the tile archive, which the run then reads from the cache.
-#[tauri::command]
-#[allow(clippy::too_many_arguments)]
-async fn gui_turn_preview(
-    bbox_text: String,
+/// Both the map outline and Download Plan have to decide whether the turned
+/// rectangle is cached. Use the same sources and body defaults as a build.
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PreviewSources {
     world_scale: f64,
     generation_mode: String,
     celestial_body_name: String,
-    rotation_angle: f64,
-    align_to_streets: bool,
+    canopy_height_enabled: bool,
+    lidar_enabled: bool,
+    garden_detail_enabled: bool,
+    measured_trees_enabled: bool,
+    measured_heights_enabled: bool,
+    measured_roofs_enabled: bool,
+    lidar_max_mb: u32,
+    overture_enabled: bool,
+    aws_only_elevation: bool,
     offline: bool,
-    flags: Vec<String>,
-) -> Result<TurnPreview, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        use clap::Parser;
-        let bbox = LLBBox::from_str(&bbox_text)?;
-        let mut args =
-            Args::try_parse_from(std::iter::once("arnis").chain(flags.iter().map(String::as_str)))
-                .or_else(|_| Args::try_parse_from(["arnis"]))
-                .map_err(|e| e.to_string())?;
+}
+
+impl PreviewSources {
+    fn args(
+        &self,
+        bbox: LLBBox,
+        rotation_angle: f64,
+        align_to_streets: bool,
+        flags: &[String],
+    ) -> Result<Args, String> {
+        // Never retry invalid settings against the default (online) archive.
+        let mut args = window_flag_args(flags, false, "java", false)?;
+        args.body = crate::celestial::CelestialBody::from_str_lossy(&self.celestial_body_name);
+        if args.body.is_earth() {
+            crate::args::validate_scale(self.world_scale)?;
+        }
         args.bbox = Some(bbox);
-        args.scale = world_scale;
-        args.mode = crate::args::GenerationMode::from_name(&generation_mode);
-        args.body = crate::celestial::CelestialBody::from_str_lossy(&celestial_body_name);
+        args.scale = self.world_scale;
+        args.mode = crate::args::GenerationMode::from_name(&self.generation_mode);
         args.projection = crate::projection::ProjectionKind::Local;
+        args.canopy_height = self.canopy_height_enabled;
+        args.lidar = self.lidar_enabled;
+        args.garden_detail = self.garden_detail_enabled;
+        args.measured_trees = self.measured_trees_enabled;
+        args.measured_heights = self.measured_heights_enabled;
+        args.measured_roofs = self.measured_roofs_enabled;
+        args.lidar_max_mb = self.lidar_max_mb;
+        args.overture = self.overture_enabled;
+        args.aws_only_elevation = self.aws_only_elevation;
+        args.offline |= self.offline;
         args.align_to_streets = align_to_streets;
-        args.offline = offline || crate::net::offline_mode();
         args.rotation = if align_to_streets {
             0.0
         } else {
             rotation_angle.clamp(-90.0, 90.0)
         };
+        apply_window_defaults(&mut args);
+        Ok(args)
+    }
+}
+
+/// The turned area a run would build for the selection. Align to Streets votes on the
+/// selection's buildings from the tile archive, which the run then reads from the cache.
+#[tauri::command]
+async fn gui_turn_preview(
+    bbox_text: String,
+    sources: PreviewSources,
+    rotation_angle: f64,
+    align_to_streets: bool,
+    flags: Vec<String>,
+) -> Result<TurnPreview, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let bbox = LLBBox::from_str(&bbox_text)?;
+        let mut args = sources.args(bbox, rotation_angle, align_to_streets, &flags)?;
+        args.offline |= crate::net::offline_mode();
         // Where the run measures after the download instead, its turn is not known yet.
         if align_to_streets && map_transformation::align::measures_before_fetch(&args) {
             let _preview = crate::net::preview()?;
@@ -1783,6 +1866,10 @@ struct OneWorldInfo {
     terrain: Option<bool>,
     disable_height_limit: Option<bool>,
     aws_only_elevation: Option<bool>,
+    /// Once the border is in place, each extension widens it automatically.
+    world_border: bool,
+    /// Only checked for the selected world, once its first area fixed the map item.
+    map_item: Option<bool>,
     /// Blocks per metre are fixed at this latitude: the map shows how far the world can grow.
     origin_lat: Option<f64>,
     /// Land above this height is squashed.
@@ -1909,7 +1996,13 @@ fn gui_list_one_worlds(save_path: String) -> Result<Vec<OneWorldEntry>, String> 
 
 fn one_world_info_at(world_path: &Path) -> Result<OneWorldInfo, String> {
     let manifest = crate::one_world::Manifest::load(world_path)?;
-    Ok(one_world_info_of(world_path, manifest.as_ref()))
+    let mut info = one_world_info_of(world_path, manifest.as_ref());
+    // Read player and map files only for the selected world, never for a whole list.
+    if let Some(m) = manifest.as_ref().filter(|m| !m.areas.is_empty()) {
+        let layout = crate::world_utils::WorldLayout::of(world_path);
+        info.map_item = Some(crate::map_item::existing_map_id(world_path, m, layout).is_some());
+    }
+    Ok(info)
 }
 
 fn one_world_info_of(
@@ -1933,6 +2026,8 @@ fn one_world_info_of(
         terrain: manifest.as_ref().map(|m| m.terrain),
         disable_height_limit: manifest.as_ref().map(|m| m.disable_height_limit),
         aws_only_elevation: manifest.as_ref().map(|m| m.aws_only_elevation),
+        world_border: manifest.is_some_and(|m| m.world_border),
+        map_item: None,
         origin_lat: manifest.as_ref().map(|m| m.origin_lat),
         knee_m: manifest
             .as_ref()
@@ -2073,13 +2168,20 @@ fn gui_write_plan_mask(geojson: String) -> Result<String, String> {
         return Ok(path.display().to_string());
     }
     let path = unguessable_temp("arnis-plan-mask-", ".geojson");
-    fs::OpenOptions::new()
+    let mut file = fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(&path)
-        .and_then(|mut f| f.write_all(geojson.as_bytes()))
         .map_err(|e| format!("{}: {e}", path.display()))?;
-    crate::work_units::Mask::read(&path)?;
+    let written = file.write_all(geojson.as_bytes());
+    drop(file);
+    if let Err(e) = written
+        .map_err(|e| format!("{}: {e}", path.display()))
+        .and_then(|_| crate::work_units::Mask::read(&path))
+    {
+        let _ = fs::remove_file(&path);
+        return Err(e);
+    }
     // The outline it replaces is read by nothing any more: a job loads its mask as it starts.
     if let Some((old, _)) = last.replace((path.clone(), hash)) {
         let _ = fs::remove_file(old);
@@ -2217,6 +2319,9 @@ async fn gui_precompute_facades(
 fn precompute_facades(bbox_text: &str, token: &str) -> Result<PrecomputeOutcome, String> {
     use crate::mapillary::{bbox_area_m2, PRECOMPUTE_MAX_AREA_M2};
 
+    if crate::net::offline_mode() {
+        return Err("Turn off Offline Mode to fetch Mapillary imagery.".into());
+    }
     let token = token.trim();
     if token.is_empty() {
         return Err("Add a Mapillary token above: there is nothing to fetch without one.".into());
@@ -2437,6 +2542,16 @@ fn window_flag_args(
     Ok(extra)
 }
 
+/// Check the assembled settings of a run. A download plan, archive bake or
+/// cache warm-up has no need for the custom tree folder.
+fn validate_run_settings(args: &Args) -> Result<(), String> {
+    crate::args::validate_ground_level(args, "Ground Level")?;
+    if !args.prewarm && !args.legacy_trees && args.body.is_earth() {
+        crate::args::validate_tree_pack_dir(args, "Custom Tree Folder")?;
+    }
+    Ok(())
+}
+
 /// `flags` as a job keeps them for a later Resume or Rebuild: without paths, and servers
 /// without credentials or query.
 fn job_settings(flags: &[String]) -> Vec<String> {
@@ -2602,49 +2717,20 @@ fn archive_folder(folder: &str) -> Result<PathBuf, String> {
 /// The Download Plan panel: what a run of the selection with these settings reads, and how
 /// much of it the caches already hold. Reads the disk only.
 #[tauri::command(async)]
-#[allow(clippy::too_many_arguments)]
 fn gui_data_plan(
     bbox_text: String,
-    world_scale: f64,
-    generation_mode: String,
-    canopy_height_enabled: bool,
-    lidar_enabled: bool,
-    garden_detail_enabled: bool,
-    measured_trees_enabled: bool,
-    measured_heights_enabled: bool,
-    measured_roofs_enabled: bool,
-    lidar_max_mb: u32,
-    overture_enabled: bool,
-    aws_only_elevation: bool,
+    sources: PreviewSources,
     rotation_angle: f64,
     align_to_streets: bool,
     flags: Vec<String>,
 ) -> Result<crate::data_plan::DataPlan, String> {
-    let mut args = window_flag_args(&flags, false, "java", false)?;
-    crate::args::validate_scale(world_scale)?;
-    args.scale = world_scale;
-    // As the turn preview and the run take it, so Align's measured turn is found.
-    args.mode = crate::args::GenerationMode::from_name(&generation_mode);
-    args.canopy_height = canopy_height_enabled;
-    args.lidar = lidar_enabled;
-    args.garden_detail = garden_detail_enabled;
-    args.measured_trees = measured_trees_enabled;
-    args.measured_heights = measured_heights_enabled;
-    args.measured_roofs = measured_roofs_enabled;
-    args.lidar_max_mb = lidar_max_mb;
-    args.overture = overture_enabled;
-    args.aws_only_elevation = aws_only_elevation;
     let bbox = LLBBox::from_str(&bbox_text)?;
+    let mut args = sources.args(bbox, rotation_angle, align_to_streets, &flags)?;
     // A turned run reads the turned area; Align's turn is the one its preview measured.
-    args.bbox = Some(bbox);
-    args.align_to_streets = align_to_streets;
-    args.rotation = if !align_to_streets {
-        rotation_angle.clamp(-90.0, 90.0)
-    } else if map_transformation::align::measures_before_fetch(&args) {
-        map_transformation::align::measured(&args, &bbox).map_or(0.0, |d| d.rotation)
-    } else {
-        0.0
-    };
+    if map_transformation::align::measures_before_fetch(&args) {
+        args.rotation =
+            map_transformation::align::measured(&args, &bbox).map_or(0.0, |d| d.rotation);
+    }
     let fetched = TurnedArea::for_run(&args, &bbox)
         .ok()
         .flatten()
@@ -3340,7 +3426,6 @@ fn gui_start_generation(
                 height_multiplier,
                 flood_level,
                 projection: crate::projection::ProjectionKind::Local,
-                one_world: false,
                 world_name: None,
                 one_world_run: None,
                 tall_range: existing_tall
@@ -3416,8 +3501,10 @@ fn gui_start_generation(
                 // The settings toggle and the token together: the toggle is what
                 // the user turns off to keep a saved token without paying for the
                 // download, and without a token there is nothing to fetch.
-                mapillary_facades: Some(facades_enabled),
-                mapillary_token: Some(mapillary_token.trim().to_string()).filter(|t| !t.is_empty()),
+                mapillary_facades: Some(facades_enabled && !extra.offline && !extra.prewarm),
+                mapillary_token: (facades_enabled && !extra.offline && !extra.prewarm)
+                    .then(|| mapillary_token.trim().to_owned())
+                    .filter(|t| !t.is_empty()),
                 mapillary_probe: false,
                 mapillary_debug_dir: None,
                 // A CLI aid only: `--mapillary-facades-dir` builds from a
@@ -3492,15 +3579,13 @@ fn gui_start_generation(
                 args.zombie_outbreak = false;
                 args.disasters = false;
             }
-            crate::args::apply_body_defaults(&mut args);
-            crate::args::apply_feature_needs(&mut args);
-            crate::args::apply_season(&mut args);
+            apply_window_defaults(&mut args);
             // Nor preset facades before 1.21.4.
             if !args.mc_version.item_models() {
                 args.building_facades = false;
             }
             crate::y_bounds::apply(&mut args);
-            if let Err(e) = crate::args::validate_ground_level(&args, "Ground Level") {
+            if let Err(e) = validate_run_settings(&args) {
                 eprintln!("{e}");
                 emit_gui_error(&e);
                 return Err(e);
@@ -3773,10 +3858,9 @@ fn gui_start_generation(
             // downloads are the longest part of a run that uses it, so it starts
             // now and is collected just before the buildings.
             // Offline, as in run_cli, there is no street-level imagery to fetch.
-            if !crate::net::offline() && !args.prewarm {
+            if !args.prewarm {
                 generation_options.facades = crate::mapillary::FacadeJob::start(&args, bbox);
             }
-            let generation_options = generation_options;
 
             // Same as run_cli: fix the dimension span before the editor is touched.
             crate::world_editor::set_world_bounds(
@@ -3827,33 +3911,28 @@ fn gui_start_generation(
                 let spec = crate::projection::ProjectionSpec::from_args(&args);
                 let (_coord_transformer, xzbbox) = spec
                     .transformer(&bbox)
-                    .map_err(|e| format!("Failed to create coordinate transformer: {}", e))?;
+                    .map_err(|e| format!("Failed to create coordinate transformer: {e}"))
+                    .inspect_err(|e| emit_gui_error(e))?;
                 let mut xzbbox = spec
                     .shaped(&bbox, xzbbox, args.shapes.as_ref())
                     .inspect_err(|e| emit_gui_error(e))?;
 
                 if let Some(turned) = &turned_area {
-                    xzbbox = turned.outline(xzbbox)?;
+                    xzbbox = turned.outline(xzbbox).inspect_err(|e| emit_gui_error(e))?;
                 }
 
                 // The spawn point is rotated above, so skipping the world
                 // rotation here would drop the player outside the terrain.
                 map_transformation::transform_map(&mut parsed_elements, &mut xzbbox, &mut ground);
 
-                if rotation_angle.abs() > f64::EPSILON {
-                    let onto = turned_area
-                        .as_ref()
-                        .map(|turned| turned.world_rect(&xzbbox))
-                        .transpose()?;
-                    map_transformation::rotate::rotate_world_onto(
-                        rotation_angle.clamp(-90.0, 90.0),
-                        &mut parsed_elements,
-                        &mut xzbbox,
-                        &mut ground,
-                        onto,
-                    )
-                    .map_err(|e| format!("Rotation failed: {e}"))?;
-                }
+                generation_options.preview_turn = turn_world_for_window(
+                    args.rotation,
+                    turned_area.as_ref(),
+                    &mut parsed_elements,
+                    &mut xzbbox,
+                    &mut ground,
+                )
+                .inspect_err(|e| emit_gui_error(e))?;
 
                 let written = match data_processing::generate_world_with_options(
                     parsed_elements,
@@ -3861,7 +3940,7 @@ fn gui_start_generation(
                     bbox,
                     ground,
                     &args,
-                    generation_options.clone(),
+                    generation_options,
                     osm_parser::OutlineSuppression::new(),
                     osm_parser::PartGroups::new(),
                     osm_parser::RelationPartGroups::new(),
@@ -3977,26 +4056,11 @@ fn gui_start_generation(
                 emit_gui_error(&error_msg);
                 return Err(error_msg);
             };
-            if args.prewarm && fetch_result.is_ok() {
-                // Same as run_cli: 3D models download in their prescan, so it runs here to
-                // fetch them. A prewarm owns no selected world, so nothing is removed.
-                if let (true, Ok(raw)) = (args.use_3d && !args.skip_objects(), fetch_result) {
-                    let (elements, ..) = osm_parser::parse_osm_data(
-                        raw,
-                        bbox,
-                        args.debug,
-                        &crate::projection::ProjectionSpec::from_args(&args),
-                    );
-                    crate::models_3d::entries::prewarm(&elements, &args);
-                    crate::models_3d::Models3dPipeline::prescan(
-                        &elements,
-                        &args,
-                        &Default::default(),
-                        &Default::default(),
-                        bbox,
-                    );
+            if args.prewarm {
+                if let Ok(raw) = fetch_result {
+                    crate::models_3d::Models3dPipeline::prewarm(raw, bbox, &args);
+                    return prewarmed(&args, bbox);
                 }
-                return prewarmed(&args, bbox);
             }
             // Nothing to settle when the fetch failed: the run ends below.
             let mut args = args;
@@ -4116,7 +4180,6 @@ fn gui_start_generation(
                     map_transformation::align::settle(&mut args, &parsed_elements, &xzbbox);
                     let turned = args.rotation != measured_before;
                     let args = args;
-                    let mut generation_options = generation_options.clone();
                     if turned {
                         turn_spawn_with_world(
                             &args,
@@ -4126,29 +4189,14 @@ fn gui_start_generation(
                         );
                     }
 
-                    // Apply rotation if specified
-                    if args.rotation.abs() > f64::EPSILON {
-                        generation_options.preview_turn =
-                            Some((args.rotation.clamp(-90.0, 90.0), xzbbox.clone()));
-                        let onto = turned_area
-                            .as_ref()
-                            .map(|turned| turned.world_rect(&xzbbox))
-                            .transpose()?;
-                        map_transformation::rotate::rotate_world_onto(
-                            args.rotation.clamp(-90.0, 90.0),
-                            &mut parsed_elements,
-                            &mut xzbbox,
-                            &mut ground,
-                            onto,
-                        )
-                        .map_err(|e| format!("Rotation failed: {e}"))?;
-                        if turned_area.is_some() {
-                            map_transformation::turned_area::clip_to_world(
-                                &mut parsed_elements,
-                                &xzbbox,
-                            );
-                        }
-                    }
+                    generation_options.preview_turn = turn_world_for_window(
+                        args.rotation,
+                        turned_area.as_ref(),
+                        &mut parsed_elements,
+                        &mut xzbbox,
+                        &mut ground,
+                    )
+                    .inspect_err(|e| emit_gui_error(e))?;
 
                     let written = match data_processing::generate_world_with_options(
                         parsed_elements,
@@ -4156,7 +4204,7 @@ fn gui_start_generation(
                         bbox,
                         ground,
                         &args,
-                        generation_options.clone(),
+                        generation_options,
                         outline_suppression,
                         part_groups,
                         relation_parts,
@@ -4589,6 +4637,24 @@ mod tests {
         assert!(sent.offline && sent.overpass_url == ["http://x"]);
     }
 
+    #[test]
+    fn a_run_checks_the_tree_folder_only_when_it_uses_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("custom");
+        let flags = [format!("--tree-pack-dir={}", path.display())];
+        let mut args = window_flag_args(&flags, false, "java", true).unwrap();
+        let error = validate_run_settings(&args).unwrap_err();
+        assert!(error.contains("Custom Tree Folder"));
+        args.legacy_trees = true;
+        validate_run_settings(&args).unwrap();
+        args.legacy_trees = false;
+        args.prewarm = true;
+        validate_run_settings(&args).unwrap();
+        args.prewarm = false;
+        fs::create_dir(path).unwrap();
+        validate_run_settings(&args).unwrap();
+    }
+
     /// Every flag the window can send is one the CLI parser takes.
     #[test]
     fn every_flag_the_window_sends_parses() {
@@ -4636,6 +4702,43 @@ mod tests {
         let y = ["--min-y=-64".to_string()];
         assert!(window_flag_args(&y, true, "java", false).is_err());
         assert!(window_flag_args(&y, false, "bedrock", true).is_err());
+    }
+
+    #[test]
+    fn preview_sources_follow_the_offline_run_and_planetary_scales() {
+        let bbox = LLBBox::from_str("44.4450,26.0950,44.4480,26.1030").unwrap();
+        let mut sources: PreviewSources = serde_json::from_value(serde_json::json!({
+            "worldScale": 1.25, "generationMode": "geo-terrain", "celestialBodyName": "earth",
+            "canopyHeightEnabled": false, "lidarEnabled": true, "gardenDetailEnabled": false,
+            "measuredTreesEnabled": true, "measuredHeightsEnabled": true, "measuredRoofsEnabled": false,
+            "lidarMaxMb": 500, "overtureEnabled": true, "awsOnlyElevation": true, "offline": true
+        }))
+        .unwrap();
+        let flags = ["--osm-tiles-url=/local/tiles".into()];
+        let a = sources.args(bbox, -42.37, false, &flags).unwrap();
+        assert_eq!((a.scale, a.rotation), (1.25, -42.37));
+        assert_eq!(a.osm_tiles_url, "/local/tiles");
+        assert!(a.offline && a.aws_only_elevation && a.overture && !a.canopy_height);
+        assert_eq!(a.lidar_max_mb, 500);
+        let lidar = a.lidar_features().unwrap();
+        assert!(lidar.trees && lidar.heights && !lidar.garden && !lidar.roofs);
+        let no_walls = sources
+            .args(bbox, 30.0, true, &["--no-buildings".into()])
+            .unwrap();
+        assert!(no_walls.align_to_streets && no_walls.rotation == 0.0);
+        assert!(!no_walls.overture && !no_walls.lidar_features().unwrap().heights);
+        assert!(sources
+            .args(bbox, 0.0, true, &["--threads=0".into()])
+            .is_err());
+        sources.world_scale = 0.0;
+        assert!(sources.args(bbox, 20.0, false, &[]).is_err());
+        for body in ["moon", "mars"] {
+            sources.celestial_body_name = body.into();
+            let a = sources.args(bbox, 20.0, false, &[]).unwrap();
+            assert_eq!(a.scale, a.body.world_scale());
+            assert!(!a.aws_only_elevation && !a.overture && a.lidar_features().is_none());
+            assert_eq!(a.mode, crate::args::GenerationMode::TerrainOnly);
+        }
     }
 
     /// The window draws the plan the job would run, from the same flags, and writes nothing.
@@ -4727,10 +4830,11 @@ mod tests {
         .map(String::from)
         .to_vec();
         let extra = window_flag_args(&flags, true, "java", false).unwrap();
-        assert!(extra.units.coordinates() && !extra.buildings && extra.seed == Some(7));
+        assert!(extra.one_world && extra.units.coordinates());
+        assert!(!extra.buildings && extra.seed == Some(7));
         // Pieces are a One World feature: elsewhere the job flags are dropped.
         let solo = window_flag_args(&flags, false, "java", true).unwrap();
-        assert!(!solo.units.coordinates() && solo.units.only_pieces.is_none());
+        assert!(!solo.one_world && !solo.units.coordinates() && solo.units.only_pieces.is_none());
         // A piece asked with the window's settings parses back to them.
         let mut args = Args {
             scale: 2.0,
@@ -4954,6 +5058,26 @@ mod tests {
     }
 
     #[test]
+    fn turning_terrain_without_osm_keeps_the_unturned_preview_frame() {
+        let mut area = XZBBox::rect_from_min_max(0, 0, 60, 30).unwrap();
+        let mut ground = Ground::new_flat(-62);
+        let mut elements = Vec::new();
+        assert!(
+            turn_world_for_window(0.0, None, &mut elements, &mut area, &mut ground)
+                .unwrap()
+                .is_none()
+        );
+        let (angle, before) =
+            turn_world_for_window(-42.37, None, &mut elements, &mut area, &mut ground)
+                .unwrap()
+                .unwrap();
+        assert_eq!(angle, -42.37);
+        assert_eq!((before.min_x(), before.min_z()), (0, 0));
+        assert_eq!((before.max_x(), before.max_z()), (60, 30));
+        assert!(area.max_z() > before.max_z());
+    }
+
+    #[test]
     fn a_spawn_marker_outside_the_area_is_ignored() {
         let bbox = LLBBox::from_str("52.50,13.37,52.53,13.42").unwrap();
         assert!(spawn_marker(Some((52.51, 13.40)), &bbox, None).is_some());
@@ -5002,6 +5126,74 @@ mod tests {
     }
 
     #[test]
+    fn one_world_map_setting_follows_what_stitch_can_repaint() {
+        let tmp = tempfile::tempdir().unwrap();
+        let world = tmp.path().join("Map");
+        let map_setting = || one_world_info_at(&world).unwrap().map_item;
+        let bbox = LLBBox::from_str("48.13,11.56,48.131,11.561").unwrap();
+        let rect = XZBBox::rect_from_min_max(0, 0, 111, 111).unwrap();
+        let mut args = window_flag_args(&[], true, "java", false).unwrap();
+        let session = crate::one_world::prepare(&world, &bbox, &mut args).unwrap();
+        assert_eq!(map_setting(), None, "the first area can still choose");
+        crate::one_world::record_area(
+            args.one_world_run.as_ref().unwrap(),
+            &session.llbbox,
+            &rect,
+            None,
+            None,
+        )
+        .unwrap();
+        drop(session);
+        assert_eq!(map_setting(), Some(false));
+        assert!(!one_world_info_at(&world).unwrap().world_border);
+        crate::one_world::apply_world_border(&world, &rect);
+        assert!(one_world_info_at(&world).unwrap().world_border);
+        let id = crate::map_item::FIRST_MAP_ID;
+        crate::map_item::write_map_item(
+            &world,
+            &crate::map_renderer::PreviewAccumulator::new(&rect),
+            &rect,
+            id,
+        )
+        .unwrap();
+        assert_eq!(map_setting(), Some(true), "legacy hotbar map");
+        crate::one_world::record_map_item(&world, id).unwrap();
+        assert_eq!(map_setting(), Some(true));
+        fs::remove_file(world.join(format!("data/map_{id}.dat"))).unwrap();
+        assert_eq!(map_setting(), Some(false), "missing map");
+    }
+
+    #[test]
+    fn a_planetary_world_keeps_the_clock_the_user_chose() {
+        let tmp = tempfile::tempdir().unwrap();
+        for body in ["moon", "mars"] {
+            let world = PathBuf::from(crate::world_utils::create_new_world(tmp.path()).unwrap());
+            for time in [crate::args::MIDNIGHT_TICKS, crate::args::DEFAULT_WORLD_TIME] {
+                let mut args = window_flag_args(&[], false, "java", true).unwrap();
+                args.body = crate::celestial::CelestialBody::from_str_lossy(body);
+                args.world_time = time;
+                apply_window_defaults(&mut args);
+                assert!(args.skip_osm());
+                crate::world_utils::apply_java_world_settings(
+                    &world,
+                    args.gamemode,
+                    args.world_time,
+                    args.world_type,
+                    args.mob_spawning,
+                )
+                .unwrap();
+                let Value::Compound(root) = read_level_dat(&world) else {
+                    panic!("level.dat root");
+                };
+                let Some(Value::Compound(data)) = root.get("Data") else {
+                    panic!("level.dat Data");
+                };
+                assert_eq!(data.get("DayTime"), Some(&Value::Long(time)), "{body}");
+            }
+        }
+    }
+
+    #[test]
     fn the_player_starts_on_the_world_spawn_column() {
         let tmp = tempfile::tempdir().unwrap();
         let world = PathBuf::from(crate::world_utils::create_new_world(tmp.path()).unwrap());
@@ -5018,29 +5210,37 @@ mod tests {
         write_level_dat(&world, &root);
 
         let xzbbox = XZBBox::rect_from_min_max(0, 0, 511, 511).unwrap();
-        update_player_spawn_y_after_generation(&world, &xzbbox, &Ground::new_flat(-62)).unwrap();
+        for base in [
+            crate::args::DEFAULT_GROUND_LEVEL,
+            crate::args::DISASTER_GROUND_LEVEL,
+            64,
+        ] {
+            update_player_spawn_y_after_generation(&world, &xzbbox, &Ground::new_flat(base))
+                .unwrap();
 
-        let root = read_level_dat(&world);
-        let Value::Compound(map) = root else {
-            panic!("root not a compound")
-        };
-        let Some(Value::Compound(data)) = map.get("Data") else {
-            panic!("missing Data")
-        };
-        assert_eq!(data.get("SpawnY"), Some(&Value::Int(-61)));
-        let Some(Value::Compound(player)) = data.get("Player") else {
-            panic!("missing Player")
-        };
-        let Some(Value::List(pos)) = player.get("Pos") else {
-            panic!("missing Pos")
-        };
-        assert_eq!(
-            pos.as_slice(),
-            [
-                Value::Double(120.0),
-                Value::Double(-61.0),
-                Value::Double(-340.0)
-            ]
-        );
+            let root = read_level_dat(&world);
+            let Value::Compound(map) = root else {
+                panic!("root not a compound")
+            };
+            let Some(Value::Compound(data)) = map.get("Data") else {
+                panic!("missing Data")
+            };
+            let y = base + 1;
+            assert_eq!(data.get("SpawnY"), Some(&Value::Int(y)));
+            let Some(Value::Compound(player)) = data.get("Player") else {
+                panic!("missing Player")
+            };
+            let Some(Value::List(pos)) = player.get("Pos") else {
+                panic!("missing Pos")
+            };
+            assert_eq!(
+                pos.as_slice(),
+                [
+                    Value::Double(120.0),
+                    Value::Double(f64::from(y)),
+                    Value::Double(-340.0)
+                ]
+            );
+        }
     }
 }

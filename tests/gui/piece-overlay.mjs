@@ -17,7 +17,8 @@ let starts = 0;
 const runs = [];
 let key = 'bbox-a|';
 const mapWin = {};
-initRunControls({ key: () => key, map: () => mapWin, invoke: async () => {}, post: (m) => sent.push(m), start: async () => { starts++; runs.push(meldFlags({}).filter((f) => f.startsWith('--only-pieces'))); }, localize: () => {} });
+const commands = [];
+initRunControls({ key: () => key, map: () => mapWin, invoke: async (...args) => commands.push(args), post: (m) => sent.push(m), start: async () => { starts++; runs.push(meldFlags({}).filter((f) => f.startsWith('--only-pieces'))); }, localize: () => {} });
 const last = () => sent.at(-1).pieces;
 const bounds = [44.4, 26.1, 44.5, 26.2];
 const rec = (piece, state, extra = {}) => notePiece({ piece, of: 4, state, bounds, ...extra });
@@ -26,6 +27,23 @@ document.getElementById('advanced-meld-features-toggle').checked = true;
 // Whether Start would run a job in cells (main.js: One World on, not Live, Parallel cells set).
 let cellsJob = true;
 initJobPlan({ request: () => (cellsJob ? { savePath: 's', worldName: 'w', bboxText: '1 2 3 4', worldScale: 1 } : null) });
+
+// Download now can run in a single process or in cells. Only the latter has a queue.
+const runNode = (id) => document.getElementById('run-' + id);
+showRunControls(true, true);
+assert.equal(runNode('controls').hidden, true);
+rec(0, 'queued');
+showRunControls(true);
+assert.equal(runNode('controls').hidden, false);
+assert.equal(runNode('pause-button').hidden, false);
+assert.equal(runNode('stop-button').hidden, false);
+assert.equal(runNode('halo-toggle').hidden, true);
+assert.equal(runNode('retry-button').hidden, true);
+await runNode('pause-button').listeners.click();
+await runNode('stop-button').listeners.click();
+assert.deepEqual(commands, [['gui_pause_generation', { paused: true }], ['gui_stop_generation']]);
+showRunControls(false);
+assert.equal(runNode('controls').hidden, true, 'no scratch cells left to retry');
 
 clearPieces();
 for (let i = 0; i < 4; i++) rec(i, 'queued');
@@ -94,6 +112,21 @@ assert.equal(starts, 2, 'no start that would build the whole area');
 assert.equal(document.getElementById('progress-info').textContent, '3 could not be changed.');
 assert.equal(last().length, 4, 'the cells stay');
 cellsJob = true;
+
+// A download hides a previous build until it ends, even when both use the same cell numbers.
+showRunControls(true, true);
+assert.equal(runNode('controls').hidden, true, 'old pieces do not reveal controls');
+assert.equal(runNode('failed').textContent, '');
+assert.deepEqual(last(), []);
+rec(1, 'done');
+showRunControls(true);
+assert.equal(runNode('controls').hidden, false);
+assert.deepEqual(last(), []);
+showRunControls(false);
+assert.equal(runNode('failed').textContent, '1 failed');
+assert.equal(runNode('retry-button').hidden, false);
+assert.equal(runNode('halo-toggle').hidden, false);
+assert.equal(last()[1].state, 'failed');
 
 // A run that ends after its job went stale (Advanced or Parallel cells turned off meanwhile)
 // takes its cells with it: nothing is left to retry as a whole-area run.

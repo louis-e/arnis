@@ -729,6 +729,12 @@ fn write_server_config(world_dir: &Path, game_mode: crate::args::GameMode) -> Sa
     Ok(())
 }
 
+/// The clock starts at 06:00 and runs 1,000 ticks an hour. Round back to
+/// the nearest minute so a GUI choice like 06:20 (333 ticks) stays 06:20.
+fn clock_minutes(world_time: i64) -> i64 {
+    ((world_time.rem_euclid(24_000) * 60 + 500) / 1000 + 6 * 60) % (24 * 60)
+}
+
 /// The world's own config: void around the area, spawn, game mode and time of day.
 fn write_world_config(
     world_folder: &Path,
@@ -742,8 +748,7 @@ fn write_world_config(
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as i64)
         .unwrap_or(0);
-    // Minecraft's day starts at 06:00 and runs 1000 ticks an hour.
-    let minutes = ((world_time.rem_euclid(24000) * 60 / 1000) + 6 * 60) % (24 * 60);
+    let minutes = clock_minutes(world_time);
     let survival = game_mode == crate::args::GameMode::Survival;
     let config = json!({
         "Version": 4,
@@ -802,6 +807,17 @@ fn write_world_config(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clock_recovers_every_ten_minute_choice_including_midnight() {
+        for minute in (0_i64..=1440).step_by(10) {
+            let since_dawn = (minute - 360).rem_euclid(1440);
+            let ticks = (since_dawn * 1000 + 30) / 60;
+            assert_eq!(clock_minutes(ticks), minute % 1440, "{ticks} ticks");
+        }
+        assert_eq!(clock_minutes(17_999), 0);
+        assert_eq!(clock_minutes(23_999), 360);
+    }
 
     #[test]
     fn bson_documents_carry_their_length() {

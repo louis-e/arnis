@@ -617,6 +617,7 @@ label[for].setting-label {
   font-size: 12px;
   line-height: 1.35;
   color: var(--ui-muted);
+  overflow-wrap: anywhere;
 }
 
 /* A reason that names another setting: a quiet link (yellow stays for what is selected or on) */
@@ -852,6 +853,11 @@ button.setting-reason:focus-visible {
 }
 
 /* Three long names: they wrap in the languages where they do not fit. */
+.settings-page .settings-control:has(> #meld-osm-source-group) {
+  /* Leave room for the label and its reason at the minimum window width. */
+  max-width: calc(100% - 185px);
+}
+
 .settings-page #meld-osm-source-group {
   flex-wrap: wrap;
 }

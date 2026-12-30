@@ -1046,7 +1046,8 @@ $(document).ready(function () {
         // The parent's Day and Night setting as saved; changes come as a message.
         dayNight: function () {
             try {
-                var values = JSON.parse(localStorage.getItem('arnis-settings') || '{}').values || {};
+                var saved = JSON.parse(localStorage.getItem('arnis-settings') || '{}');
+                var values = saved.version === 1 && saved.values || {};
                 return values['globe-day-night-toggle'] !== false;
             } catch (_) {
                 return true;
@@ -2343,6 +2344,11 @@ $(document).ready(function () {
         // Coordinates typed into the parent's bbox field
         if (event.data && event.data.type === 'setBbox') {
             applyBboxFromParent(event.data.bounds);
+            // Sent after the bounds and any cleared outline, including when a job's
+            // rectangle is identical to the selection already on screen.
+            if (event.data.request) {
+                window.parent.postMessage({ type: 'bboxApplied', request: event.data.request }, '*');
+            }
         }
 
         // Day and Night under Map Theme (main.js)
@@ -2394,11 +2400,6 @@ $(document).ready(function () {
         }
 
         // A job built in pieces: one outline per piece, coloured by its state.
-        // The window could not use the outline: take it off the map.
-        if (event.data && event.data.type === 'planMask' && !event.data.geojson) {
-            setPlanMask(null);
-        }
-
         if (event.data && event.data.type === 'pieceOutlines') {
             cellsRunning = Boolean(event.data.running);
             drawPieceOutlines(event.data.pieces || []);
@@ -3859,6 +3860,7 @@ $(document).ready(function () {
 
         // A new area replaces the selection, unless Shift added it.
         if (area && !adding) {
+            if (planMask) setPlanMask(null);
             areaLayers().forEach(function (layer) { drawnItems.removeLayer(layer); });
         }
 

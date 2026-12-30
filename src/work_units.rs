@@ -670,6 +670,7 @@ pub fn plan_line(
     };
     let (job_estimate, warnings) = job_estimate(&units, args, workers, world_dir);
     let skip = crate::scale::skipped_cells(world_dir, &name, args);
+    let skip_built = crate::scale::SkipBuilt::for_job(world_dir, &name, args);
     let recorded = crate::scale::built_cells(world_dir, &name);
     let units: Vec<_> = units
         .iter()
@@ -695,6 +696,8 @@ pub fn plan_line(
                     || recorded.contains(&(u.index as usize)),
                 // Left out of the job (`--skip-cells`, or kept from an earlier run of it).
                 "skip": skip.contains(&(u.index as usize)),
+                // Skip Built also checks for interrupted writes, invisible in the chunk count.
+                "skip_built": skip_built.as_ref().is_some_and(|s| s.includes(u, have)),
                 // Wholly outside the selection: a piece of the margin ring.
                 "ring": u.rect.max_x() < asked.min_x()
                     || asked.max_x() < u.rect.min_x()

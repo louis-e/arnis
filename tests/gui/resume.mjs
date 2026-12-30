@@ -10,7 +10,7 @@ const reset = () => {
   Object.assign(groups, { 'meld-snap-group': 'off', 'meld-piece-size-group': '8', 'meld-road-detail-group': 'max', 'meld-props-group': 'auto', 'meld-cave-ores-group': 'normal', 'meld-river-bed-group': 'off', 'meld-water-detail-group': 'default', 'meld-climate-mode-group': 'origin', 'meld-osm-source-group': 'default', 'meld-region-format-group': 'mca' });
 };
 const control = (id) => {
-  if (!controls.has(id)) controls.set(id, { value: defaults[id] ?? '', checked: id === 'meld-buildings-toggle' || id === 'advanced-meld-features-toggle', dispatchEvent() {} });
+  if (!controls.has(id)) controls.set(id, { value: defaults[id] ?? '', checked: ['meld-buildings-toggle', 'advanced-meld-features-toggle', 'map-item-toggle'].includes(id), dispatchEvent() {} });
   return controls.get(id);
 };
 // The choices each button group offers: a job's value is only taken when its group has it.
@@ -105,3 +105,29 @@ assert.deepStrictEqual(await run([1, 2, 3]), [['noArea']], 'a malformed area cou
 assert.deepStrictEqual(await run([44.1, 26.0, 44.5, 26.9], false), [['select', [44.1, 26.0, 44.5, 26.9]], ['noArea']], 'never starts before the map shows the area, and says so when it does not');
 assert.deepStrictEqual(await run([44.1, 26.0, 44.5, 26.9], true, '/w/m.geojson'), [['select', [44.1, 26.0, 44.5, 26.9]], ['mask', '/w/m.geojson', '44.1 26 44.5 26.9'], ['start']], 'a job cut to an outline gets it back, for that area, before it starts');
 assert.deepStrictEqual(out(), ['--threads=3'], 'settings are restored in every case');
+
+// The previous project may have the same bounds but a different outline. Rebuild
+// must wait for the map to replace that selection before it sets its own mask.
+const same = [44.1, 26, 44.5, 26.9];
+let applied = false;
+const resumed = [];
+await resumeJob({ settings: [], bbox: same, mask: 'new.geojson' }, true, {
+  current: () => same.join(' '),
+  select: () => () => applied,
+  wait: async () => { resumed.push('applied'); applied = true; },
+  mask: (path) => resumed.push(path), start: () => resumed.push('start'), noArea: () => assert.fail(),
+});
+assert.deepEqual(resumed, ['applied', 'new.geojson', 'start']);
+let active = true;
+await resumeJob({ settings: [], bbox: same, mask: 'previous.geojson' }, true, {
+  current: () => same.join(' '), active: () => active,
+  select: () => () => !active, wait: async () => { active = false; },
+  mask: () => assert.fail('a different project now owns the same rectangle'),
+  start: () => assert.fail(), noArea: () => assert.fail(),
+});
+let old = true;
+await resumeJob({ settings: [], bbox: same }, true, {
+  current: () => '44.10005 26 44.5 26.9', select() {}, wait: async () => {},
+  start: () => assert.fail('an adjacent area is not the selected one'), noArea: () => { old = false; },
+});
+assert.equal(old, false);

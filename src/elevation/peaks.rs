@@ -83,8 +83,11 @@ impl TerrainHints {
         Self {
             peaks: peaks_in(data),
             tall_models: {
-                let mut models = if args.use_3d && !args.skip_objects() {
-                    crate::models_3d::wikidata::tall_models_in(data)
+                let mut models = if args.use_3d
+                    && !args.skip_objects()
+                    && args.mode != crate::args::GenerationMode::Blueprint
+                {
+                    crate::models_3d::wikidata::tall_models_in(data, args.buildings)
                 } else {
                     Vec::new()
                 };
@@ -102,7 +105,7 @@ impl TerrainHints {
                 models
             },
             tall_structures: if wants_structures(args) {
-                tall_structures_in(data, args.scale, None, replaced)
+                tall_structures_in(data, args.scale, args.buildings, None, replaced)
             } else {
                 Vec::new()
             },
@@ -136,7 +139,13 @@ impl TerrainHints {
         let mut tall_structures = if overture.hints.len() == 0 {
             Vec::new()
         } else {
-            tall_structures_in(data, args.scale, Some(&overture.hints), replaced)
+            tall_structures_in(
+                data,
+                args.scale,
+                args.buildings,
+                Some(&overture.hints),
+                replaced,
+            )
         };
         tall_structures.extend_from_slice(&overture.tall_structures);
         Self {
@@ -148,11 +157,12 @@ impl TerrainHints {
     /// Whether `from_overture` follows `from_osm`: Overture's building heights count as much
     /// as OSM's.
     pub fn wants_overture(args: &crate::args::Args) -> bool {
-        args.overture && wants_structures(args)
+        args.buildings && args.overture && wants_structures(args)
     }
 }
 
-/// A run that picks its build height from the area and builds full buildings.
+/// A run that picks its build height from the area and builds full structures.
+/// Even without buildings, towers, masts, tunnels and stations need room.
 fn wants_structures(args: &crate::args::Args) -> bool {
     !args.skip_objects()
         && args.mode != crate::args::GenerationMode::Blueprint
@@ -805,6 +815,7 @@ struct Roof {
 pub fn tall_structures_in(
     data: &crate::osm_parser::OsmData,
     scale: f64,
+    buildings: bool,
     overture: Option<&crate::overture::OvertureHints>,
     replaced: &ReplacedOutlines,
 ) -> Vec<TallModel> {
@@ -824,6 +835,9 @@ pub fn tall_structures_in(
             "relation" => "relation",
             _ => "node",
         };
+        if !buildings && crate::mode_filter::is_building_element(kind, tags) {
+            continue;
+        }
         if mast_metres(tags, false).is_some() {
             if overture.is_none() && kind != "relation" {
                 masts.push(Mast {
@@ -1565,7 +1579,7 @@ mod tests {
             ]}"#,
         )
         .unwrap();
-        let found = tall_structures_in(&data, 1.0, None, &OnceCell::new());
+        let found = tall_structures_in(&data, 1.0, true, None, &OnceCell::new());
         let at = |lat: f64, lon: f64, height_m: f64| TallModel { lat, lon, height_m };
         // Each node keeps the tallest top standing on it, as the building stands on the
         // highest ground under it. 100 office storeys at 4 blocks each, plus the taller
@@ -1580,7 +1594,7 @@ mod tests {
             ]
         );
         // At scale 0.02 even the 541 m tower stays under 13 blocks.
-        assert!(tall_structures_in(&data, 0.02, None, &OnceCell::new()).is_empty());
+        assert!(tall_structures_in(&data, 0.02, true, None, &OnceCell::new()).is_empty());
 
         // Only a run that builds them and still picks its build height wants them.
         let hints = |extra: &[&str]| {
@@ -1593,6 +1607,15 @@ mod tests {
         };
         assert_eq!(hints(&[]).len(), 4);
         assert_eq!(hints(&["--mode", "geo-only"]).len(), 4);
+        // The skyscraper and the relation go, but a freestanding tower and mast remain.
+        assert_eq!(
+            hints(&["--no-buildings"]),
+            vec![
+                at(40.0, -74.0, 368.0),
+                at(40.1, -74.1, 368.0),
+                at(40.2, -74.2, 300.0),
+            ]
+        );
         for none in [
             &["--mode", "terrain-only"][..],
             &["--mode", "blueprint"][..],
@@ -1601,6 +1624,36 @@ mod tests {
         ] {
             assert!(hints(none).is_empty(), "{none:?}");
         }
+    }
+
+    #[test]
+    fn model_headroom_ignores_removed_buildings_but_keeps_monuments() {
+        use clap::Parser;
+        let data = serde_json::from_str(
+            r#"{"elements": [
+                {"type": "node", "id": 1, "lat": 1.1, "lon": 2.1},
+                {"type": "node", "id": 2, "lat": 1.2, "lon": 2.2},
+                {"type": "way", "id": 3, "nodes": [1,2], "tags": {"building": "yes", "wikidata": "Q35525"}},
+                {"type": "node", "id": 4, "lat": 1.3, "lon": 2.3, "tags": {"historic": "monument", "wikidata": "Q9202"}},
+                {"type": "node", "id": 5, "lat": 1.4, "lon": 2.4, "tags": {"building": "yes", "wikidata": "Q35525"}}
+            ]}"#,
+        )
+        .unwrap();
+        let hints = |extra: &[&str]| {
+            // Isolate indexed models from landmarks placed by location.
+            let mut cmd = vec!["arnis", "--bbox", "1,2,3,4", "--props=none"];
+            cmd.extend_from_slice(extra);
+            let args = crate::args::Args::parse_from(cmd);
+            TerrainHints::from_osm(&data, &args, &PeakSource::none(), &OnceCell::new())
+        };
+        let all = hints(&[]);
+        assert_eq!(all.tall_models.len(), 3);
+        assert!(all.overture_follows);
+        let without = hints(&["--no-buildings"]);
+        assert!(!without.overture_follows);
+        assert_eq!(without.tall_models.len(), 1);
+        assert_eq!(without.tall_models[0].lat, 1.3);
+        assert!(hints(&["--mode=blueprint"]).tall_models.is_empty());
     }
 
     #[test]
@@ -1750,7 +1803,7 @@ mod tests {
             ]}"#;
             let data: crate::osm_parser::OsmData =
                 serde_json::from_str(&json.replace("KEY", part_key)).unwrap();
-            tall_structures_in(&data, 1.0, None, &OnceCell::new())
+            tall_structures_in(&data, 1.0, true, None, &OnceCell::new())
                 .into_iter()
                 .map(|m| m.height_m)
                 .reduce(f64::max)
@@ -1799,7 +1852,7 @@ mod tests {
             serde_json::from_str(&json.replace("ANTENNA", antenna_m)).unwrap()
         };
         let height_at = |data: &crate::osm_parser::OsmData, lat: f64, lon: f64| {
-            tall_structures_in(data, 1.0, None, &OnceCell::new())
+            tall_structures_in(data, 1.0, true, None, &OnceCell::new())
                 .into_iter()
                 .find(|m| m.lat == lat && m.lon == lon)
                 .map(|m| m.height_m)
@@ -1839,7 +1892,7 @@ mod tests {
             ]}"#,
         )
         .unwrap();
-        let found = tall_structures_in(&data, 1.0, None, &OnceCell::new());
+        let found = tall_structures_in(&data, 1.0, true, None, &OnceCell::new());
         let at = |lat: f64, lon: f64| {
             found
                 .iter()

@@ -22,6 +22,9 @@ const choice = (o) => groundLevelFor({ ...plain, ...o });
 assert.deepStrictEqual(choice({ typed: '' }), { level: -62, why: null });
 assert.deepStrictEqual(choice({ advanced: false }), { level: -62, why: null });
 assert.deepStrictEqual(choice({}), { level: 63, why: null });
+assert.deepStrictEqual(choice({ disasters: true }), { level: 63, why: null });
+assert.deepStrictEqual(choice({ disasters: true, typed: '-54' }), { level: -40, why: null });
+assert.deepStrictEqual(choice({ disasters: true, advanced: false }), { level: -40, why: null });
 // Off Earth it changes nothing, so the field is greyed and the default sent.
 assert.deepStrictEqual(choice({ earth: false }), { level: -62, why: 'reason_earth' });
 // A new One World: terrain has heights of its own, a flat world takes the level.

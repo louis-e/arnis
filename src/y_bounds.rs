@@ -115,6 +115,26 @@ mod tests {
     }
 
     #[test]
+    fn explicit_bounds_cannot_reenable_the_pack_off_earth() {
+        for body in ["moon", "mars"] {
+            let mut args = parse(&[
+                "--body",
+                body,
+                "--disable-height-limit",
+                "--min-y=-128",
+                "--max-y=447",
+            ]);
+            crate::args::apply_body_defaults(&mut args);
+            apply(&mut args);
+            assert!(check(&args).is_ok());
+            assert!(args.vanilla_height && !args.disable_height_limit);
+            assert_eq!(args.tall_range, None);
+            assert_eq!(crate::ground::extended_min_y_for(&args), -64);
+            assert_eq!(crate::ground::world_top_y_for(&args), 319);
+        }
+    }
+
+    #[test]
     fn bounds_feed_tall_range() {
         let mut args = parse(&["--disable-height-limit"]);
         apply(&mut args);

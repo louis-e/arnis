@@ -95,7 +95,7 @@ pub fn builds_single(args: &Args, km2: f64) -> bool {
 /// `--unit-regions auto --one-world-workers auto` on a selection smaller than
 /// `AUTO_SINGLE_BELOW_KM2`, with no other job flag: drops both, so the One World is
 /// built in one plain run, which is faster there. Without `one_world` the flags stay, for
-/// the argument check to refuse. The window passes its own: its `Args` keep the field off.
+/// the argument check to refuse.
 pub fn single_below_break_even(args: &mut Args, one_world: bool) {
     let km2 = args
         .bbox

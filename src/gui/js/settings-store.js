@@ -18,7 +18,7 @@ const OWN = 'own'; // stored by this module
 const EXTERNAL = 'external'; // stored elsewhere, revert/reset only
 const NONE = 'none'; // never stored, revert only
 
-// Every user-changeable control in the Settings modal, in DOM order.
+// Every user-changeable control in the Settings modal, in restore order.
 // kind picks how the value is read, compared and written.
 const SETTINGS = [
   // Generation
@@ -45,16 +45,14 @@ const SETTINGS = [
   { id: 'christmas-group', kind: 'segmented', store: OWN, valueAttr: 'data-christmas' },
 
   // World
-  { id: 'gamemode-group', kind: 'segmented', store: OWN, valueAttr: 'data-gamemode' },
+  { id: 'gamemode-group', kind: 'segmented', store: OWN, valueAttr: 'data-gamemode', preference: 'getGameMode' },
   { id: 'world-time-slider', kind: 'number', store: OWN },
   { id: 'world-type-group', kind: 'segmented', store: OWN, valueAttr: 'data-world-type' },
   { id: 'mc-version-select', kind: 'select', store: OWN },
   { id: 'mob-spawning-group', kind: 'segmented', store: OWN, valueAttr: 'data-mob-spawning' },
   { id: 'map-item-toggle', kind: 'checkbox', store: OWN },
-  // Turning One World off writes its pinned values back, so a reset does it first.
-  { id: 'one-world-group', kind: 'segmented', store: OWN, valueAttr: 'data-one-world', resetFirst: true },
   // The version list comes from Mojang after start-up, so the choice keeps a key of its own.
-  { id: 'live-version-select', kind: 'select', store: EXTERNAL },
+  { id: 'live-version-select', kind: 'select', store: EXTERNAL, preference: 'getLiveVersion' },
   { id: 'live-view-distance-select', kind: 'select', store: OWN },
   { id: 'live-lan-toggle', kind: 'checkbox', store: OWN },
   { id: 'signage-group', kind: 'segmented', store: OWN, valueAttr: 'data-signage' },
@@ -69,18 +67,16 @@ const SETTINGS = [
   { id: 'zombie-outbreak-toggle', kind: 'checkbox', store: OWN },
   { id: 'disasters-toggle', kind: 'checkbox', store: OWN },
   { id: 'body-gravity-toggle', kind: 'checkbox', store: OWN },
-  // The facade controls. Registered here like every other segmented control,
-  // so the panel's Revert and Reset to defaults reach them: the store reads the
-  // active segment and restores one by clicking it, which is also what keeps
-  // each group's own stored key in step.
-  { id: 'facade-source-group', kind: 'segmented', store: OWN, valueAttr: 'data-facade-source' },
+  // The facade controls have keys of their own. The active buttons can be a
+  // fallback (Off or Blocks) where panels are unavailable, not the preference.
+  { id: 'facade-source-group', kind: 'segmented', store: EXTERNAL, valueAttr: 'data-facade-source', preference: 'getFacadeSource' },
   // The token keeps its own key, set up in initSettings(). Its row gets the
   // revert arrow like any other text field, but the panel's Reset leaves it
   // alone: it is a credential the user had to go and create, not a world
   // setting, and a clean slate should not cost them that.
   { id: 'mapillary-token', kind: 'text', store: EXTERNAL, resettable: false },
-  { id: 'facade-mode-group', kind: 'segmented', store: OWN, valueAttr: 'data-facade-mode' },
-  { id: 'facade-detail-group', kind: 'segmented', store: OWN, valueAttr: 'data-facade-detail' },
+  { id: 'facade-mode-group', kind: 'segmented', store: EXTERNAL, valueAttr: 'data-facade-mode', preference: 'getFacadeMode' },
+  { id: 'facade-detail-group', kind: 'segmented', store: EXTERNAL, valueAttr: 'data-facade-detail' },
   { id: 'disable-height-limit-toggle', kind: 'checkbox', store: OWN },
   { id: 'aws-only-elevation-toggle', kind: 'checkbox', store: OWN },
   { id: 'bake-lighting-toggle', kind: 'checkbox', store: OWN },
@@ -157,16 +153,30 @@ const SETTINGS = [
   { id: 'open-folder-toggle', kind: 'checkbox', store: OWN },
   { id: 'discord-status-toggle', kind: 'checkbox', store: OWN },
 
+  // Enter One World only once all preferences it can pin are in place.
+  // Turning it off writes those values back, so a reset does that first.
+  { id: 'one-world-group', kind: 'segmented', store: OWN, valueAttr: 'data-one-world', resetFirst: true },
+
   // Consent record, not a preference. The user answered it on first run and the
   // HTML default is off, so a revert or reset could only withdraw consent, which
   // is not their initial choice. No revert button, and reset leaves it alone.
   { id: 'telemetry-toggle', kind: 'checkbox', store: EXTERNAL, revertable: false },
 ];
 
+// Only controls that pinControl can replace with a One World's value.
+const WORLD_PINS = new Set([
+  'scale-value-slider', 'height-multiplier-slider', 'disable-height-limit-toggle', 'aws-only-elevation-toggle',
+  'meld-ground-level-input', 'generation-mode-select', 'map-item-toggle', 'meld-world-border-toggle',
+]);
+
 // Defaults the host resolves at runtime rather than from a DOM attribute.
 const dynamicDefaults = Object.create(null);
 
 let hooks = {};
+
+// The clock's displayed default changes to midnight off Earth. Only the
+// Earth preference survives a restart, which always opens back on Earth.
+let earthTimeDefault;
 
 // Set while restore/revert/reset writes, to suppress re-entrant saves.
 let applying = false;
@@ -317,8 +327,8 @@ function sanitize(entry, value) {
       return typeof value === 'boolean' ? value : undefined;
 
     case 'number': {
-      const n = typeof value === 'number' ? value : parseFloat(value);
-      if (!Number.isFinite(n)) return undefined;
+      const n = typeof value === 'string' && value.trim() ? Number(value) : value;
+      if (!Number.isFinite(n) || (el.step === '1' && !Number.isInteger(n))) return undefined;
       const min = parseFloat(el.min);
       const max = parseFloat(el.max);
       if (Number.isFinite(min) && n < min) return undefined;
@@ -348,6 +358,9 @@ function sanitize(entry, value) {
 function writeValue(entry, value) {
   const el = elementFor(entry);
   if (!el || value === undefined) return;
+  // On reset the default may already be displayed while the preference is
+  // different, e.g. Automatic before the Live version list has loaded.
+  const updatePreference = entry.preference && (hooks[entry.preference]?.() ?? value) !== value;
 
   if (entry.kind === 'segmented') {
     // The group's click handler owns the active class, so click it. A greyed
@@ -357,7 +370,7 @@ function writeValue(entry, value) {
     const seg = el.querySelector(
       `.segment[${entry.valueAttr}="${CSS.escape(String(value))}"]`
     );
-    if (seg && !seg.classList.contains('active')) {
+    if (seg && (updatePreference || !seg.classList.contains('active'))) {
       const wasDisabled = seg.disabled;
       seg.disabled = false;
       seg.click();
@@ -371,7 +384,7 @@ function writeValue(entry, value) {
     el.checked = value;
   } else {
     const next = String(value);
-    if (el.value === next) return;
+    if (el.value === next && !updatePreference) return;
     el.value = next;
   }
 
@@ -379,20 +392,19 @@ function writeValue(entry, value) {
   el.dispatchEvent(new Event('change', { bubbles: true }));
 }
 
-// A segmented group is a div and never carries `disabled` itself; it is
-// greyed by disabling every segment in it.
-function isDisabled(entry, el) {
+// A segmented group is a div. Even a partially enabled group cannot be
+// reverted when its default button is disabled.
+function revertDisabled(entry, el) {
   if (el.disabled) return true;
   if (entry.kind !== 'segmented') return false;
-  const segments = el.querySelectorAll('.segment');
-  return segments.length > 0 && Array.from(segments).every((s) => s.disabled);
+  const target = el.querySelector('.segment[data-default]') || el.querySelector('.segment');
+  return !target || target.disabled;
 }
 
-function isModified(entry) {
-  const current = currentValue(entry);
-  const def = defaultValue(entry);
-  if (current === undefined || def === undefined) return false;
-  if (entry.kind === 'number') return Math.abs(current - def) > 1e-9;
+function isModified(entry, current, def) {
+  if (def === undefined) return false;
+  // An empty number field still has a default the user can restore.
+  if (entry.kind === 'number') return current === undefined || Math.abs(current - def) > 1e-9;
   return current !== def;
 }
 
@@ -402,18 +414,20 @@ function isModified(entry) {
 // still reaches users who never touched that setting.
 function collectOwn() {
   const values = {};
+  const pins = hooks.readOneWorldRestore?.() || {};
+  const earthTime = hooks.getEarthTime?.();
   for (const entry of SETTINGS) {
     if (entry.store !== OWN) continue;
-    const value = currentValue(entry);
+    if (entry.id === 'world-time-slider' && earthTime != null) {
+      if (earthTime !== earthTimeDefault) values[entry.id] = earthTime;
+      continue;
+    }
+    const personal = WORLD_PINS.has(entry.id) ? sanitize(entry, pins[entry.id]) : undefined;
+    const preferred = entry.preference ? hooks[entry.preference]?.() : undefined;
+    const value = personal ?? preferred ?? currentValue(entry);
     if (value === undefined) continue;
     const def = defaultValue(entry);
-    if (def !== undefined) {
-      if (entry.kind === 'number') {
-        if (Math.abs(value - def) <= 1e-9) continue;
-      } else if (value === def) {
-        continue;
-      }
-    }
+    if (def !== undefined && !isModified(entry, value, def)) continue;
     values[entry.id] = value;
   }
   return values;
@@ -438,6 +452,26 @@ function flushSave() {
 
 function restore() {
   const stored = readStored();
+  // Older saves wrote the world's values into the settings and retained
+  // the user's originals separately. Recover them before any async world
+  // lookup, even if the lookup fails or the user immediately leaves the mode.
+  const pins = hooks.readOneWorldRestore?.() || {};
+  if (!writesSuppressed && Object.keys(pins).length) {
+    if (['on', 'live'].includes(stored['one-world-group'])) {
+      let changed = false;
+      for (const entry of SETTINGS) {
+        if (!WORLD_PINS.has(entry.id)) continue;
+        const value = sanitize(entry, pins[entry.id]);
+        const def = defaultValue(entry);
+        if (value === undefined || value === (stored[entry.id] ?? def)) continue;
+        if (value === def) delete stored[entry.id];
+        else stored[entry.id] = value;
+        changed = true;
+      }
+      if (changed) writeStored(stored);
+    }
+    if (!writesSuppressed) hooks.clearOneWorldRestore?.();
+  }
   applying = true;
   try {
     for (const entry of SETTINGS) {
@@ -463,6 +497,7 @@ function revert(entry) {
 }
 
 function resetAll() {
+  if (hooks.canReset?.() === false) return;
   // Drop a pending write, or it would fire after clearStored and re-create it.
   if (saveTimer !== null) {
     clearTimeout(saveTimer);
@@ -485,6 +520,8 @@ function resetAll() {
   // Runs even when writes are suppressed: discarding a newer build's blob is
   // what the user just asked for.
   clearStored();
+  hooks.clearOneWorldRestore?.();
+  hooks.clearEarthTime?.();
   writesSuppressed = false;
 
   // The world format toggle is on the main screen, so it has no registry entry.
@@ -567,7 +604,8 @@ function applyRevertLabel(button, localization) {
 // Updates the modified markers and the reset button. A couple of dozen DOM
 // reads, so it is fine to run on every input event.
 function refresh() {
-  let anyModified = false;
+  const earthTime = hooks.getEarthTime?.();
+  let anyModified = hooks.worldFormatChanged?.() || (earthTime != null && earthTime !== earthTimeDefault);
 
   for (const entry of SETTINGS) {
     if (entry.revertable === false) continue;
@@ -578,8 +616,15 @@ function refresh() {
 
     // A greyed out control must not advertise an action. Its stored value is
     // still restored and the button returns once it is enabled again.
-    const modified = !isDisabled(entry, el) && isModified(entry);
-    if (modified) anyModified = true;
+    const current = currentValue(entry);
+    const def = defaultValue(entry);
+    const modified = !revertDisabled(entry, el) && isModified(entry, current, def);
+    // Reset reaches disabled preferences too. Credentials survive it and
+    // should not by themselves offer a reset that does nothing.
+    if (!anyModified && entry.resettable !== false) {
+      const preferred = entry.preference ? hooks[entry.preference]?.() ?? current : current;
+      anyModified = isModified(entry, preferred, def);
+    }
 
     row.classList.toggle('is-modified', modified);
 
@@ -592,8 +637,8 @@ function refresh() {
 
   const resetButton = document.getElementById('reset-settings-button');
   if (resetButton) {
-    resetButton.disabled = !anyModified;
-    if (!anyModified) cancelResetConfirm();
+    resetButton.disabled = !anyModified || hooks.canReset?.() === false;
+    if (resetButton.disabled) cancelResetConfirm();
   }
 
   // The sidebar marks the sections that hold a modified row.
@@ -676,6 +721,7 @@ function applyResetLabels(button, localization) {
 // handlers are attached before restore() dispatches its events.
 export function initSettingsStore(options = {}) {
   hooks = options || {};
+  earthTimeDefault = parseFloat(document.getElementById('world-time-slider')?.defaultValue);
 
   injectRevertButtons(options.localization);
   initResetButton(options.localization);

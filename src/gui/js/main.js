@@ -12,6 +12,7 @@ import {
   flushSettingsStore,
 } from './settings-store.js';
 import { initPreviews } from './preview-popover.js';
+import { generationLimits, OBJECT_SKIP_SCALE, DISASTER_GROUND_LEVEL } from './generation-options.js';
 import { initSettingsLayout, syncSettingsLayout } from './settings-layout.js';
 import { initNewBadges } from './new-badges.js';
 import {
@@ -19,8 +20,8 @@ import {
   initMeldFeatures, meldFlags, cellsKey, generationTarget, generationShapes, progressText, holdsNotice,
   initRunControls, initCellMenu, notePiece, clearPieces, dropStalePieces, resetPieces, showRunControls,
   initJobPlan, schedulePlan, planPieces, planPending, isPiecesJob, selectWithRing,
-  setPlanMask, hasPlanMask, refreshStretch,
-  initDataPanel, refreshDataPlan, initProjects, resumeJob, placeForRun, groundLevelFor, turnBlocks, turnChoice,
+  setPlanMask, hasPlanMask, planMaskReady, refreshStretch,
+  initDataPanel, refreshDataPlan, initProjects, resumeJob, placeForRun, DEFAULT_GROUND_LEVEL, groundLevelFor, turnBlocks, turnChoice,
 } from './meld-features.js';
 import { sizeRequest, formatSizeRange, ringsKm2 } from './world-size.js';
 import { createTour, wantsTour, pipCameo, perchOn } from './tour.js';
@@ -121,7 +122,7 @@ function sizeEstimateRequest() {
   const oneWorld = isOneWorldEnabled();
   if (isLiveMode() || planPending() || planPieces() || (oneWorld && oneWorldInfo?.exists)) return null;
   // A greyed switch is not sent as on.
-  const on = (id) => { const el = document.getElementById(id); return !!(el && el.checked && !el.disabled); };
+  const on = enabledToggle;
   const [lat1, lng1, lat2, lng2] = selectedBBox.split(/[\s,]+/).map(Number);
   // Drawn shapes are clipped to, except by a One World, which builds the rectangle around them.
   const km2 = selectedShapes && !oneWorld
@@ -129,7 +130,7 @@ function sizeEstimateRequest() {
     : calculateBBoxSize(lat1, lng1, lat2, lng2) / 1e6;
   return sizeRequest({
     km2,
-    scale: parseFloat(document.getElementById('scale-value-slider').value) || 1,
+    scale: effectiveScale(),
     body: selectedCelestialBody,
     format: getEffectiveWorldFormat(),
     mode: document.getElementById('generation-mode-select').value,
@@ -142,7 +143,7 @@ function sizeEstimateRequest() {
     light: on('bake-lighting-toggle'),
     voxy: on('voxy-lod-toggle'),
     dh: on('dh-lod-toggle'),
-    disasters: gameplayToggle('disasters-toggle'),
+    disasters: enabledToggle('disasters-toggle'),
   });
 }
 
@@ -160,7 +161,7 @@ window.addEventListener("DOMContentLoaded", async () => {
   initLodLightingCoupling();
   initCavesFillCoupling();
   initDisastersCoupling();
-  initMobSpawningLockout();
+  initWorldRulesLockout();
   initPoliceChaseGate();
   initAdvancedRows();
   refreshHeightLimitRow();
@@ -169,7 +170,18 @@ window.addEventListener("DOMContentLoaded", async () => {
   refreshGameplayRows();
   // After initSettings(), so the slider label and rotation handlers exist
   // before restored values are applied. Labels get localized a few lines below.
-  initSettingsStore({ resetWorldFormat: () => setWorldFormat('java') });
+  initSettingsStore({
+    resetWorldFormat: () => setWorldFormat('java'),
+    worldFormatChanged: () => selectedWorldFormat !== 'java',
+    canReset: () => !liveActive(),
+    getFacadeSource, getFacadeMode,
+    getGameMode: () => preferredGameMode,
+    getLiveVersion: () => localStorage.getItem(LIVE_VERSION_KEY) || '',
+    readOneWorldRestore,
+    clearOneWorldRestore: () => writeOneWorldRestore({}),
+    getEarthTime: () => earthTime,
+    clearEarthTime: () => { if (earthTime !== null) earthTime = 720; },
+  });
   // The restore may have switched Advanced features back on under a saved Hytale format.
   refreshAdvancedFeaturesForFormat(selectedWorldFormat);
   initNewBadges(document, localStorage, { firstStart });
@@ -197,7 +209,8 @@ window.addEventListener("DOMContentLoaded", async () => {
 // Map first page would show as Classic until then (meld-features.js keeps it from there).
 function applyStoredLayout() {
   try {
-    const values = JSON.parse(localStorage.getItem('arnis-settings') || '{}').values || {};
+    const saved = JSON.parse(localStorage.getItem('arnis-settings') || '{}');
+    const values = saved.version === 1 && saved.values || {};
     // Map first is the default, so it is not stored; only Classic is.
     document.body.classList.toggle('map-first', values['layout-select'] !== 'classic');
   } catch (_) { /* the store's own restore sets it */ }
@@ -718,27 +731,44 @@ window.downloadLatestRelease = downloadLatestRelease;
 
 // Earth on every start, so a Moon or Mars world stays a deliberate pick.
 var selectedCelestialBody = 'earth';
+let earthTime = null;
 
 // Earth-only options. Disabled rather than hidden, so it does not look like
 // they were silently ignored.
 const EARTH_ONLY_SETTINGS = [
   'generation-mode-select',
-  'overture-toggle',
   'winter-toggle',
-  'post-apocalyptic-toggle',
-  'use-3d-toggle',
-  'interior-toggle',
+  'caves-toggle',
   'canopy-height-toggle',
   'legacy-trees-toggle',
   'scale-value-slider',
-  'aws-only-elevation-toggle',
-  'disable-height-limit-toggle',
   // Off Earth the body's own imagery is the only basemap, so neither the
   // Earth theme picker nor a custom Earth tile source has anything to act on.
   'tile-theme-select',
-  'custom-tile-url'
+  'custom-tile-url',
+  'globe-day-night-toggle',
 ];
-const EARTH_ONLY_SEGMENTED = ['max-tree-size-group', 'field-preset-group', 'signage-group', 'christmas-group'];
+
+// CLI worlds can use a scale between slider steps, including just below
+// either cut-off. The plan, row locks and final request need the same value.
+function effectiveScale() {
+  if (isOneWorldEnabled() && oneWorldInfo?.exists && typeof oneWorldInfo.scale === 'number') {
+    return oneWorldInfo.scale;
+  }
+  return Number(document.getElementById('scale-value-slider').value);
+}
+
+function currentLimits() {
+  const on = (id) => document.getElementById(id).checked;
+  return generationLimits({
+    earth: selectedCelestialBody === 'earth',
+    mode: document.getElementById('generation-mode-select').value,
+    scale: effectiveScale(),
+    buildings: !meldOn() || isLiveMode() || on('meld-buildings-toggle'),
+    legacyTrees: on('legacy-trees-toggle'),
+    ruins: on('post-apocalyptic-toggle'),
+  });
+}
 
 // A tile URL template Leaflet can actually fill in. Deliberately permissive
 // about the host - the entire point is to reach something we do not know about -
@@ -812,9 +842,10 @@ function getFacadeSource() {
 // choice is left alone so coming back to Earth restores it.
 function shownFacadeSource() {
   const source = getFacadeSource();
-  if (selectedCelestialBody !== 'earth') return 'off';
+  if (currentLimits().walls) return 'off';
   // The presets are off in One World too.
   if (source === 'preset' && !panelsAvailable()) return 'off';
+  if (source === 'mapillary' && offlineModeOn()) return 'off';
   return source;
 }
 
@@ -825,7 +856,7 @@ function getEffectiveFacadeSource() {
 }
 
 function getFacadesEnabled() {
-  return getEffectiveFacadeSource() === 'mapillary';
+  return getEffectiveFacadeSource() === 'mapillary' && !!getMapillaryToken();
 }
 
 function getBuildingFacadesEnabled() {
@@ -841,20 +872,14 @@ function getFacadeDetail() {
 function refreshFacadeSourceRows() {
   const group = document.getElementById('facade-source-group');
   if (!group) return;
-  const java = selectedWorldFormat === 'java';
-  const earth = selectedCelestialBody === 'earth';
+  const reason = currentLimits().walls;
   const source = shownFacadeSource();
-
-  // Off Earth the whole section is dead, the source picker included, so it is
-  // greyed like the row it sits in rather than left looking live.
-  group.classList.toggle('segmented-disabled', !earth);
-  const sourceRow = group.closest('.settings-row');
-  if (sourceRow) {
-    sourceRow.classList.toggle('settings-row-unavailable', !earth);
-    setRowReason(sourceRow, earth ? null : 'reason_earth');
-  }
+  setSegmentedRowAvailable('facade-source-group', !reason, reason);
   group.querySelectorAll('.segment').forEach((btn) => {
-    btn.disabled = !earth || (!panelsAvailable() && btn.dataset.facadeSource === 'preset');
+    const offline = btn.dataset.facadeSource === 'mapillary' && offlineModeOn();
+    btn.disabled = !!reason || offline || (!panelsAvailable() && btn.dataset.facadeSource === 'preset');
+    if (offline) btn.title = oneWorldText('reason_offline', 'Turn off Offline Mode.');
+    else if (btn.dataset.facadeSource === 'mapillary') btn.removeAttribute('title');
     btn.classList.toggle('active', btn.dataset.facadeSource === source);
   });
 
@@ -883,9 +908,10 @@ function refreshFacadeSourceRows() {
   grey('mapillary-token', mapillary, mapillary);
   grey('facade-mode-group', mapillary, mapillary && token, 'reason_token');
   // Panel resolution, so it means nothing where no panels are hung.
-  const detailWhy = why([java, 'reason_java'], [getMcVersion() === '1.21.4', 'reason_mc_version']);
+  const detailWhy = mcVersionReason() || why([getMcVersion() === '1.21.4', 'reason_mc_version'],
+    [!mapillary || token, 'reason_token'], [!mapillary || getEffectiveFacadeMode() === 'photos', 'reason_photos']);
   grey('facade-detail-group', source !== 'off', source !== 'off' && !detailWhy, detailWhy);
-  grey('precompute-facades-button', mapillary, mapillary && token, 'reason_token');
+  grey('precompute-facades-button', precomputeRunning || mapillary, precomputeRunning || (mapillary && token), 'reason_token');
 }
 
 // The facade rows react to the world format (panels are Java only), the on/off
@@ -939,54 +965,29 @@ function pushBodyToMap() {
 }
 
 function setCelestialBody(body) {
+  const previous = selectedCelestialBody;
   selectedCelestialBody = (body === 'moon' || body === 'mars') ? body : 'earth';
   const off = selectedCelestialBody !== 'earth';
 
-  const markRow = (el) => {
-    const row = el && el.closest('.settings-row');
-    if (row) {
-      row.classList.toggle('settings-row-unavailable', off);
-      setRowReason(row, off ? 'reason_earth' : null);
-    }
-  };
-
-  EARTH_ONLY_SETTINGS.forEach((id) => {
-    const el = document.getElementById(id);
-    if (!el) return;
-    el.disabled = off;
-    markRow(el);
-  });
-
-  EARTH_ONLY_SEGMENTED.forEach((id) => {
-    const group = document.getElementById(id);
-    if (!group) return;
-    group.classList.toggle('segmented-disabled', off);
-    markRow(group);
-  });
-
-  // Gated on more than the body, so they cannot simply follow the earth-only
-  // loop: the height-limit pack is also format-gated and the facade rows read
-  // the world format and the stored source too.
-  refreshHeightLimitRow();
-  refreshGameplayRows();
-  refreshWorldTypeRow();
-  refreshJavaOnlyRows();
-  refreshFacadeRows();
-  refreshLidarRows();
-  refreshFloodRow();
-  refreshOneWorldState();
-  refreshTurnRows();
-
-  // A default, not a lock. Slider units are clock minutes: 0 midnight, 720 noon.
+  EARTH_ONLY_SETTINGS.forEach((id) => setSettingsRowAvailable(id, !off, 'reason_earth'));
+  // The Moon and Mars start at midnight. A map reload can announce the
+  // same body again, which must leave a custom time alone.
   const timeSlider = document.getElementById('world-time-slider');
-  if (timeSlider) {
-    timeSlider.value = off ? 0 : 720;
+  if (timeSlider && (previous === 'earth') !== (selectedCelestialBody === 'earth')) {
+    if (off) earthTime = Number(timeSlider.value);
+    timeSlider.defaultValue = off ? '0' : '720';
+    timeSlider.value = off ? 0 : earthTime;
+    if (!off) earthTime = null;
     timeSlider.dispatchEvent(new Event('input', { bubbles: true }));
   }
-
-  // The cached preview describes a world on the body we just left. The map
-  // clears its own overlay in changeBody; this drops the parent's copy so a
-  // later ready event cannot put a stale one back.
+  refreshScaleDisplay();
+  refreshHeightLimitRow();
+  refreshWorldTypeRow();
+  refreshJavaOnlyRows();
+  refreshOneWorldState();
+  refreshTurnRows();
+  pushMeldToMap();
+  refreshDataPlan();
   currentWorldMapData = null;
 
   // Warnings are per body, so the current selection may read differently now.
@@ -1359,6 +1360,7 @@ function setupProgressListener() {
 
   window.__TAURI__.event.listen("progress-update", (event) => {
     if (event.payload.piece) {
+      if (lastRunPrewarm && generationButtonEnabled) return;
       notePiece(event.payload.piece);
       showRunControls(!generationButtonEnabled);
       return;
@@ -1513,11 +1515,17 @@ function resolveDefaultSavePath() {
   resolve('gui_get_default_hytale_save_path', 'hytaleSavePath');
 }
 
+function refreshScaleDisplay() {
+  const scale = effectiveScale();
+  document.getElementById('slider-value').textContent = scale.toFixed(2);
+  const note = document.getElementById('scale-objects-note');
+  if (note) note.style.display = selectedCelestialBody === 'earth' && scale < OBJECT_SKIP_SCALE ? '' : 'none';
+}
+
 function initSettings() {
   // Settings
   const settingsModal = document.getElementById("settings-modal");
   const slider = document.getElementById("scale-value-slider");
-  const sliderValue = document.getElementById("slider-value");
 
   // Where focus goes back to once the page closes.
   let focusBeforeSettings = null;
@@ -1533,6 +1541,7 @@ function initSettings() {
     if (projectsShown()) refreshProjects();
     focusBeforeSettings = document.activeElement;
     settingsModal.style.display = "flex";
+    refreshSettingsState();
     syncSettingsLayout();
     // Focus moves onto the page, so Tab and the arrow keys act on it rather
     // than on the map behind it.
@@ -1579,20 +1588,9 @@ function initSettings() {
   window.closeSettings = closeSettings;
 
   // Mirrors OBJECT_SKIP_SCALE in src/args.rs
-  const OBJECT_SKIP_SCALE = 0.3;
-  const scaleObjectsNote = document.getElementById("scale-objects-note");
-
-  function refreshScaleDisplay() {
-    const value = parseFloat(slider.value);
-    sliderValue.textContent = value.toFixed(2);
-    if (scaleObjectsNote) {
-      scaleObjectsNote.style.display = value < OBJECT_SKIP_SCALE ? "" : "none";
-    }
-  }
-
   slider.addEventListener("input", refreshScaleDisplay);
   slider.addEventListener("input", refreshBboxSelectionInfo);
-  slider.addEventListener("input", refreshLidarRows);
+  slider.addEventListener("input", refreshGenerationRows);
   // Double-click to reset world scale to default (1.00).
   // Assigning .value fires no event, so dispatch them for the label and store.
   slider.addEventListener("dblclick", () => {
@@ -1633,7 +1631,13 @@ function initSettings() {
   refreshFloodDisplay();
 
   // Segmented controls whose click only moves the active segment
-  document.querySelectorAll('#gamemode-group, #world-type-group, #mob-spawning-group, #signage-group, #christmas-group, .segmented-control[id^="meld-"]').forEach((group) => {
+  document.querySelectorAll('#gamemode-group .segment').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      preferredGameMode = btn.dataset.gamemode;
+      refreshWorldRulesRows();
+    });
+  });
+  document.querySelectorAll('#world-type-group, #mob-spawning-group, #signage-group, #christmas-group, .segmented-control[id^="meld-"]').forEach((group) => {
     group.querySelectorAll(".segment").forEach((btn) => {
       btn.addEventListener("click", () => {
         group.querySelectorAll(".segment").forEach((b) => b.classList.remove("active"));
@@ -1641,6 +1645,17 @@ function initSettings() {
       });
     });
   });
+
+  // The number inputs are outside a form. Normalize on commit, before
+  // constructing flags, so a worker never gets e.g. --margin-regions=1.5.
+  for (const field of document.querySelectorAll('#settings-modal input[type="number"][id^="meld-"]')) {
+    field.addEventListener('change', () => {
+      let n = field.valueAsNumber;
+      if (!Number.isFinite(n)) n = Number(field.defaultValue);
+      if (field.step === '1') n = Math.round(n);
+      field.value = String(Math.max(Number(field.min), Math.min(Number(field.max), n)));
+    });
+  }
 
   initMeldFeatures();
   initRunControls({
@@ -1650,13 +1665,13 @@ function initSettings() {
     start: () => startGeneration(true),
     localize: (element, key) => localizeElement(window.localization, { element }, key),
     // The flags that cut the job into pieces are part of it: --only-pieces numbers its pieces.
-    key: () => cellsKey(selectedBBox, isOneWorldEnabled() ? oneWorldFolderName() : ''),
+    key: currentCellsKey,
     map: () => getMapFrame()?.contentWindow,
     // Remove and Rebuild in the cell menu work on the open One World, then read it again.
     world: () => oneWorldInfo?.world_path || '',
     refreshWorld: () => { oneWorldOverlayKey = null; refreshOneWorldState(); },
     // Start refuses during a bake or a Mapillary precompute: a Rebuild must not remove cells then.
-    ready: () => !bakeRunning && !precomputeRunning,
+    ready: () => !bakeRunning && !precomputeRunning && !pendingSavePaths.has(SAVE_PATHS.java.inputId),
   });
   initCellMenu();
   document.getElementById("bbox-features-cta").addEventListener("click", useMeldPieces);
@@ -1679,8 +1694,8 @@ function initSettings() {
     // the Moon and Mars build no pieces.
     request: () => {
       const bbox = selectedBBox && selectedBBox !== "0.000000 0.000000 0.000000 0.000000" ? selectedBBox : "";
-      if (!bbox || !isOneWorldEnabled() || isLiveMode() || !savePath || !document.getElementById('meld-workers-select').value) return null;
-      return { savePath, worldName: oneWorldFolderName(), bboxText: bbox, worldScale: readGenerationSettings(true).worldScale };
+      if (!bbox || !savePath || !parallelCellsEnabled()) return null;
+      return { savePath, worldName: oneWorldFolderName(), bboxText: bbox, worldScale: effectiveScale() };
     },
     // A One World's selection against the latitude its blocks per metre were fixed at: the
     // world's origin, else --origin, else the selection's centre (what the first area sets).
@@ -1696,7 +1711,6 @@ function initSettings() {
   // The map offers "Select this area" on a country or region, the edge handles and the size
   // readout only with Advanced features on; the readout counts regions at the world scale.
   const meldToggle = document.getElementById('advanced-meld-features-toggle');
-  const pushMeldToMap = () => postToMap({ type: 'meldFeatures', on: meldToggle.checked, scale: readGenerationSettings(true).worldScale, snap: Boolean(document.querySelector('#meld-snap-group .segment.active:not([data-v="off"])')), mapFirst: document.body.classList.contains('map-first') });
   document.addEventListener('change', pushMeldToMap);
   // Advanced off: a finished One World's name is no longer the world under Start.
   meldToggle.addEventListener('change', () => {
@@ -1740,7 +1754,7 @@ function initSettings() {
   pushInsetsToMap();
   // A One World's built land, and a ring of regions around it to build next.
   document.getElementById('plan-expand-button').addEventListener('click', () => {
-    if (!builtAreas.length) return;
+    if (!builtAreas.length || !isOneWorldEnabled() || isLiveMode()) return;
     const pick = (f, key) => f(...builtAreas.map((a) => a[key]));
     selectWithRing([pick(Math.min, 'min_lat'), pick(Math.min, 'min_lon'), pick(Math.max, 'max_lat'), pick(Math.max, 'max_lon')], isOneWorldEnabled(), true);
     askRunConfirm();
@@ -1765,12 +1779,12 @@ function initSettings() {
   refreshProjects = initProjects({
     invoke,
     savePath: () => savePath,
-    scale: () => readGenerationSettings(true).worldScale,
+    scale: effectiveScale,
     available: () => isOneWorldAvailable() && !liveActive(),
     busy: () => !generationButtonEnabled || bakeRunning,
     canRun: () => !isLiveMode(),
     // Light & LODs: what the settings ask of a world that already exists.
-    upkeep: () => ({ light: lodOn('bake-lighting-toggle'), voxy: lodOn('voxy-lod-toggle'), dh: lodOn('dh-lod-toggle') }),
+    upkeep: () => ({ light: enabledToggle('bake-lighting-toggle'), voxy: enabledToggle('voxy-lod-toggle'), dh: enabledToggle('dh-lod-toggle') }),
     renamed: (from, to) => worldRenamed(from, to),
     trashed: (name) => worldTrashed(name),
     // A new One World is picked by its name alone: the first Start makes it.
@@ -1795,46 +1809,44 @@ function initSettings() {
       await refreshOneWorldState();
       oneWorldRefit = false;
       closeSettings();
-      if (expand) document.getElementById('plan-expand-button').click();
+      if (expand && oneWorldFolderName() === name) document.getElementById('plan-expand-button').click();
     },
     // Resume and Rebuild: the job's settings and area go back in, and the same run starts. Resume
     // asks with Start's hold; Rebuild was held already.
-    resume: (world, job, rebuild) => resumeJob(job, rebuild, {
-      current: () => selectedBBox,
-      start: () => startGeneration(rebuild),
-      noArea: () => setBboxSelectionInfo(document.getElementById('bbox-selection-info'), 'select_area_prompt', '#ffffff'),
-    }),
+    resume: (world, job, rebuild) => {
+      // Opening a missing project can return to the default world. Never
+      // replay its job there, including after the map answers asynchronously.
+      const root = savePath;
+      const selected = () => root === savePath && isOneWorldEnabled() && !isLiveMode() && meldOn() && oneWorldInfo?.exists
+        && oneWorldInfo.world_path === world.world_path && oneWorldFolderName() === world.name;
+      if (!selected()) return;
+      return resumeJob(job, rebuild, {
+        active: selected,
+        current: () => selectedBBox,
+        start: () => selected() && startGeneration(rebuild),
+        noArea: () => setBboxSelectionInfo(document.getElementById('bbox-selection-info'), 'select_area_prompt', '#ffffff'),
+      });
+    },
   });
   initDataPanel({
     invoke,
-    baking: (on) => { bakeRunning = on; redrawProjects(); },
+    earth: () => selectedCelestialBody === 'earth',
+    baking: (on) => { bakeRunning = on; refreshDataRows(); redrawProjects(); },
     prefetch: () => startGeneration(true, true),
     area: () => (selectedBBox && selectedBBox !== "0.000000 0.000000 0.000000 0.000000" ? selectedBBox : ""),
-    plan: () => {
-      return {
-        worldScale: parseFloat(document.getElementById("scale-value-slider").value),
-        // The mode as the run takes it, which Align's measured turn is kept under.
-        generationMode: document.getElementById("generation-mode-select").value,
-        canopyHeightEnabled: document.getElementById("canopy-height-toggle").checked,
-        lidarEnabled: liveLaser("lidar-toggle"),
-        gardenDetailEnabled: liveLaser("garden-detail-toggle"),
-        measuredTreesEnabled: liveLaser("measured-trees-toggle"),
-        measuredHeightsEnabled: liveLaser("measured-heights-toggle"),
-        measuredRoofsEnabled: liveLaser("measured-roofs-toggle"),
-        lidarMaxMb: lidarLimitMb(),
-        overtureEnabled: document.getElementById("overture-toggle").checked,
-        awsOnlyElevation: document.getElementById("aws-only-elevation-toggle").checked,
-        // A turned run reads the turned area; drawn shapes and One World turn their own.
-        rotationAngle: isOneWorldEnabled() || selectedShapes ? 0 : currentTurn().angle,
-        alignToStreets: !isOneWorldEnabled() && !selectedShapes && currentTurn().align,
-        // A plan's flags: the next run's pending retry and skipped cells stay.
-        flags: meldFlags({ oneWorld: false, java: true, caves: false, extendHeight: false, lods: false, plan: true }),
-      };
-    },
+    plan: () => ({
+      ...previewInputs(),
+      // A turned run reads the turned area; drawn shapes and One World turn their own.
+      rotationAngle: isOneWorldEnabled() || selectedShapes ? 0 : currentTurn().angle,
+      alignToStreets: !isOneWorldEnabled() && !selectedShapes && currentTurn().align,
+    }),
   });
 
   // Blueprint greys out the traffic lights.
-  document.getElementById("generation-mode-select").addEventListener("change", () => refreshGameplayRows());
+  for (const id of ['generation-mode-select', 'legacy-trees-toggle', 'post-apocalyptic-toggle',
+    'advanced-meld-features-toggle', 'meld-buildings-toggle', 'map-item-toggle']) {
+    document.getElementById(id).addEventListener('change', refreshGenerationRows);
+  }
 
   // A reloaded map comes back on Earth; restore whatever was picked.
   const bodyMapFrame = getMapFrame();
@@ -1882,7 +1894,7 @@ function initSettings() {
     timeValue.textContent = formatClock(parseInt(timeSlider.value, 10));
   });
   timeSlider.addEventListener("dblclick", () => {
-    timeSlider.value = 720;
+    timeSlider.value = timeSlider.defaultValue;
     timeSlider.dispatchEvent(new Event("input", { bubbles: true }));
     timeSlider.dispatchEvent(new Event("change", { bubbles: true }));
   });
@@ -1890,29 +1902,22 @@ function initSettings() {
   // Rotation angle input
   const rotationInput = document.getElementById("rotation-angle-input");
 
-  function updateRotation(val) {
-    if (isNaN(val)) val = 0;
+  function updateRotation(val, commit = true) {
+    if (!Number.isFinite(val)) val = 0;
     val = Math.min(Math.max(val, -90), 90);
-    rotationInput.value = val.toFixed(2);
-    // The bbox handlers set this from code, which fires no input event.
-    refreshSettingsState();
-    // Tell the map iframe to update the rotation mask overlay
-    const mapFrame = document.querySelector('.map-container');
-    if (mapFrame && mapFrame.contentWindow) {
-      mapFrame.contentWindow.postMessage({
-        type: 'rotatePreview',
-        angle: val
-      }, '*');
+    // Reformatting on each keystroke swallows the minus sign and moves
+    // the cursor past the decimal point. Only commit on change or map input.
+    if (commit) {
+      rotationInput.value = val.toFixed(2);
+      val = Number(rotationInput.value);
+      refreshSettingsState();
     }
+    postToMap({ type: 'rotatePreview', angle: val });
     refreshTurnPreview();
     postTurnState();
   }
-  rotationInput.addEventListener("input", () => {
-    updateRotation(parseFloat(rotationInput.value));
-  });
-  rotationInput.addEventListener("change", () => {
-    updateRotation(parseFloat(rotationInput.value));
-  });
+  rotationInput.addEventListener('input', () => updateRotation(rotationInput.valueAsNumber, false));
+  rotationInput.addEventListener('change', () => updateRotation(rotationInput.valueAsNumber));
   window.updateRotation = updateRotation;
 
   // Align to Streets measures the turn from the buildings during generation; the angle waits at 0.
@@ -2049,6 +2054,9 @@ function initSettings() {
   };
   segmented("facade-source-group", "facadeSource", "facadeSource", refreshFacadeRows);
   segmented("facade-detail-group", "facadeDetail", "facadeDetail", null);
+  document.querySelectorAll('#facade-detail-group .segment').forEach((button) => {
+    button.classList.toggle('active', button.dataset.facadeDetail === getFacadeDetail());
+  });
   refreshFacadeRows();
 
   // An older build kept a facade export folder here. The field is gone, the
@@ -2297,12 +2305,12 @@ function initDisastersCoupling() {
   const interior = document.getElementById('interior-toggle');
   if (!disasters || !fill || !interior) return;
 
-  // Only on a click: restoring saved settings fires change events too, and must not undo a
-  // choice to leave interiors off.
+  // Fill is required. Only suggest interiors on a click, so restoring
+  // saved settings respects a choice to leave them off.
   disasters.addEventListener('change', (event) => {
-    if (!disasters.checked || !event.isTrusted) return;
+    if (!disasters.checked) return;
     setChecked(fill, true);
-    if (!interior.disabled) setChecked(interior, true);
+    if (event.isTrusted && !interior.disabled) setChecked(interior, true);
   });
   fill.addEventListener('change', () => {
     if (!fill.checked) setChecked(disasters, false);
@@ -2371,6 +2379,8 @@ function setWorldFormat(format) {
   selectedWorldFormat = format;
   localStorage.setItem('arnis-world-format', format);
   updateFormatToggleUI(format);
+  refreshSettingsState();
+  pushMeldToMap();
 }
 
 function getEffectiveWorldFormat() {
@@ -2437,14 +2447,11 @@ function setSegmentedRowAvailable(groupId, available, reason = null) {
 // there are no roads or places, and gravity only differs there. Blueprint builds no
 // signal heads, so there are no lights to run.
 function refreshGameplayRows(format) {
-  setTimeout(refreshAdvancedRows, 0);
-  // The effective state: a ticked One World is off on the Moon and Mars, and greyed out there.
   const current = format || selectedWorldFormat;
   const pack = current === 'java' && !isOneWorldEnabled();
   const vehicles = pack || current === 'bedrock';
   const earth = selectedCelestialBody === 'earth';
-  const mode = document.getElementById('generation-mode-select');
-  const blueprint = !!mode && mode.value === 'blueprint';
+  const { objects, details } = currentLimits();
   const packWhy = [[current === 'java', 'reason_java'], [!isOneWorldEnabled(), 'reason_not_one_world']];
   // Built on what 1.20.2 brought to data packs; a Bedrock world has no Minecraft Version.
   const newerWhy = [current !== 'java' || getMcVersion() !== '1.20.1', 'reason_mc_version_old'];
@@ -2454,23 +2461,23 @@ function refreshGameplayRows(format) {
   };
   gate('zombie-outbreak-toggle', newerWhy);
   gate('disasters-toggle', newerWhy);
-  // The discoveries and the pause menu's travel to them; off Earth only the credits remain.
-  gate('discoveries-toggle');
-  gate('traffic-lights-toggle', [earth, 'reason_earth'], [!blueprint, 'reason_blueprint']);
+  // Off Earth there are no mapped destinations to discover.
+  gate('discoveries-toggle', [earth, 'reason_earth']);
+  gate('traffic-lights-toggle', [!details, details]);
   const carsWhy = why([current === 'java' || current === 'bedrock', 'reason_java_bedrock'],
-    [vehicles, 'reason_not_one_world'], [earth, 'reason_earth'], newerWhy);
+    [vehicles, 'reason_not_one_world'], [!objects, objects], newerWhy);
   setSettingsRowAvailable('moving-cars-toggle', !carsWhy, carsWhy);
   // Its police cars are item models from 1.21.4, and chase you in the moving cars.
   const policeWhy = carsWhy || why([current !== 'java' || getMcVersion() === '1.21.4', 'reason_mc_version'],
-    [gameplayToggle('moving-cars-toggle'), 'reason_moving_vehicles']);
+    [enabledToggle('moving-cars-toggle'), 'reason_moving_vehicles']);
   setSettingsRowAvailable('police-chase-toggle', !policeWhy, policeWhy);
-  gate('pedestrians-toggle', [earth, 'reason_earth'], newerWhy);
+  gate('pedestrians-toggle', [!objects, objects], newerWhy);
   const itemModels = [getMcVersion() === '1.21.4', 'reason_mc_version'];
-  gate('rides-toggle', [earth, 'reason_earth'], itemModels);
+  gate('rides-toggle', [!details, details], itemModels);
   const gravityWhy = why([!earth, 'reason_moon_mars'], ...packWhy, newerWhy);
   setSettingsRowAvailable('body-gravity-toggle', !gravityWhy, gravityWhy);
   // Last, as it reads whether the outbreak and the disasters are still available.
-  refreshMobSpawningRow(current);
+  refreshWorldRulesRows();
 }
 
 // Mineclonia spawns by settings outside the world, nothing lives off Earth, and the Zombie
@@ -2480,8 +2487,8 @@ function mobSpawningReason(format) {
   const current = format || selectedWorldFormat;
   return why([current === 'java' || current === 'bedrock', 'reason_java_bedrock'],
     [selectedCelestialBody === 'earth', 'reason_earth'],
-    [!gameplayToggle('zombie-outbreak-toggle'), 'reason_outbreak'], [!gameplayToggle('disasters-toggle'), 'reason_disasters'],
-    [!(isOneWorldEnabled() && !!(oneWorldInfo && oneWorldInfo.exists)), 'reason_world_set']);
+    [!enabledToggle('zombie-outbreak-toggle'), 'reason_outbreak'], [!enabledToggle('disasters-toggle'), 'reason_disasters'],
+    [!worldRulesFixed(), 'reason_world_set']);
 }
 
 function mobSpawningAvailable(format) {
@@ -2505,15 +2512,15 @@ function initPoliceChaseGate() {
   if (cars) cars.addEventListener('change', () => refreshGameplayRows());
 }
 
-function initMobSpawningLockout() {
+function initWorldRulesLockout() {
   ['zombie-outbreak-toggle', 'disasters-toggle'].forEach((id) => {
     const toggle = document.getElementById(id);
-    if (toggle) toggle.addEventListener('change', () => refreshMobSpawningRow());
+    if (toggle) toggle.addEventListener('change', refreshWorldRulesRows);
   });
 }
 
 // Disabled means unavailable for this format or body, so a stale tick is never sent.
-function gameplayToggle(id) {
+function enabledToggle(id) {
   const el = document.getElementById(id);
   return !!(el && el.checked && !el.disabled);
 }
@@ -2527,7 +2534,6 @@ function updateFormatToggleUI(format) {
   refreshGameplayRows(format);
   refreshWorldTypeRow(format);
   refreshJavaOnlyRows(format);
-  refreshWorldRulesRows();
   refreshAdvancedFeaturesForFormat(format);
 
   javaBtn.classList.remove('format-active');
@@ -2604,7 +2610,11 @@ function initOfflineModeSync() {
 }
 
 function syncOfflineMode() {
-  Promise.resolve(invoke('gui_set_offline_mode', { offline: offlineModeOn() })).catch(() => {});
+  refreshFacadeRows();
+  const offline = offlineModeOn();
+  if (offline) liveInfoLoading = null;
+  Promise.resolve(invoke('gui_set_offline_mode', { offline })).catch(() => {});
+  refreshLiveRows();
 }
 
 // Off with the Advanced switch, as the flag is, but not while Hytale holds that switch off.
@@ -2849,6 +2859,7 @@ function setPrecomputeStatus(text, kind, detail) {
 // Why the button cannot be pressed, or "" when it can. The wording is what the
 // button's tooltip says, so a disabled button always explains itself.
 function precomputeBlockedReason() {
+  if (offlineModeOn()) return oneWorldText('reason_offline', 'Turn off Offline Mode.');
   if (selectedCelestialBody !== 'earth') {
     return "Facades are Earth only. Switch the world back in the map toolbar.";
   }
@@ -2960,7 +2971,7 @@ function initPrecomputeFacadesButton() {
       clearInterval(precomputeTicker);
       precomputeTicker = null;
       precomputeRunning = false;
-      refreshPrecomputeButton();
+      refreshFacadeRows();
     }
   });
 }
@@ -3181,47 +3192,39 @@ function initSavePathSetting() {
   }
 }
 
+// A network volume can validate slowly. Only the most recent edit gets
+// to set the destination, whether it came from Browse, typing or Reset.
+const pendingSavePaths = new Map();
+
 function initSavePathRow({ storageKey, inputId, browseId, get, set }) {
   const input = document.getElementById(inputId);
   if (!input) return;
-
   input.value = get();
 
-  // Manual text input – validate on change, revert if invalid
-  input.addEventListener('change', async () => {
-    const newPath = input.value.trim();
-    if (!newPath) {
-      input.value = get();
-      return;
-    }
-
-    try {
-      const validated = await invoke('gui_set_save_path', { path: newPath });
-      set(validated);
-      input.value = validated;
-      localStorage.setItem(storageKey, validated);
-    } catch (_) {
-      // Invalid path – silently revert to previous value
-      input.value = get();
-    }
-  });
-
-  // Folder picker button
-  const browseBtn = document.getElementById(browseId);
-  if (browseBtn) {
-    browseBtn.addEventListener('click', async () => {
-      try {
-        const picked = await invoke('gui_pick_save_directory', { startPath: get() });
-        if (picked) {
-          set(picked);
-          input.value = picked;
-          localStorage.setItem(storageKey, picked);
-        }
-      } catch (error) {
-        console.error("Folder picker failed:", error);
+  function choose(browse) {
+    if (input.disabled) return;
+    const typed = input.value.trim();
+    const candidate = browse
+      ? invoke('gui_pick_save_directory', { startPath: get() })
+      : typed ? invoke('gui_set_save_path', { path: typed }) : Promise.resolve(null);
+    const pending = candidate.catch(() => null).then((path) => {
+      if (pendingSavePaths.get(inputId) !== pending) return false;
+      pendingSavePaths.delete(inputId);
+      if (path && !input.disabled) {
+        set(path);
+        localStorage.setItem(storageKey, path);
+        if (inputId === 'save-path-input') schedulePlan();
       }
+      input.value = get();
+      refreshSettingsState();
+      return !!path;
     });
+    pendingSavePaths.set(inputId, pending);
   }
+
+  input.addEventListener('input', () => pendingSavePaths.delete(inputId));
+  input.addEventListener('change', () => choose(false));
+  document.getElementById(browseId)?.addEventListener('click', () => choose(true));
 }
 
 /**
@@ -3447,7 +3450,7 @@ function useMeldPieces() {
 // Blocks, and so memory, grow with the square of the scale; Moon and Mars use a fixed one.
 function earthScaleFactor() {
   if (selectedCelestialBody !== 'earth') return 1;
-  const s = parseFloat(document.getElementById("scale-value-slider")?.value);
+  const s = effectiveScale();
   return isFinite(s) && s > 0 ? s * s : 1;
 }
 
@@ -3462,20 +3465,15 @@ function refreshBboxSelectionInfo() {
   );
 }
 
-// The outline the map reports (Use outline, a drawn shape). Only a One World job in pieces reads
-// it, so the file is written for that alone; when the backend cannot write it the map drops it.
+// Keep the outline on the map even if the write fails. Clearing it would echo a
+// new, unmasked selection and let the job build the entire rectangle instead.
 let outline = null;
 let outlineWritten = false;
-let outlineFailed = false;
 async function noteOutline(geojson) {
   outline = geojson;
-  // The map answers a dropped outline with null: that must not wipe the reason.
-  if (!geojson && outlineFailed) { outlineFailed = false; return; }
   outlineWritten = Boolean(geojson) && isOneWorldEnabled();
-  const error = outlineWritten ? await setPlanMask(geojson) : (await setPlanMask(null), '');
+  const error = await setPlanMask(outlineWritten ? geojson : null);
   if (error) {
-    outlineFailed = true;
-    postToMap({ type: 'planMask', geojson: null });
     const info = document.getElementById('bbox-selection-info');
     // Not a line of its own key, so no size estimate is put after it.
     currentBboxSelectionKey = '';
@@ -3484,6 +3482,20 @@ async function noteOutline(geojson) {
     return;
   }
   refreshBboxSelectionInfo();
+}
+
+function parallelCellsEnabled() {
+  return meldOn() && isOneWorldEnabled() && !isLiveMode() && !!document.getElementById('meld-workers-select').value;
+}
+
+function pushMeldToMap() {
+  const snap = parallelCellsEnabled() && !!document.querySelector('#meld-snap-group .segment.active:not([data-v="off"])');
+  postToMap({ type: 'meldFeatures', on: meldOn(), scale: effectiveScale(),
+    snap, mapFirst: document.body.classList.contains('map-first') });
+}
+
+function currentCellsKey() {
+  return cellsKey(selectedBBox, isOneWorldEnabled() ? oneWorldFolderName() : '', savePath, effectiveScale());
 }
 
 function meldOn() {
@@ -4004,7 +4016,8 @@ let lastRunPrewarm = false;
   try {
     if (localStorage.getItem('arnis-names-always')) return;
     localStorage.setItem('arnis-names-always', '1');
-    const values = JSON.parse(localStorage.getItem('arnis-settings') || '{}').values || {};
+    const saved = JSON.parse(localStorage.getItem('arnis-settings') || '{}');
+    const values = saved.version === 1 && saved.values || {};
     const picked = ['1', 'new'].includes(localStorage.getItem('arnis-one-world-picked'));
     if (values['custom-world-name-toggle'] !== true && !picked) localStorage.removeItem(ONE_WORLD_NAME_KEY);
   } catch (_) { /* the name stays */ }
@@ -4084,9 +4097,34 @@ function refreshOneWorldDesc() {
 
 // A world keeps the game mode, time, mob spawning and map item of its first area, and a
 // live world gets no map item at all.
+let preferredGameMode = 'creative';
+
+function worldRulesFixed() {
+  return isOneWorldEnabled() && oneWorldInfo?.exists && (isLiveMode() || oneWorldInfo.area_count > 0);
+}
+
+// The installed Java pack changes both the world and player to Survival.
+function survivalReason() {
+  return why([!enabledToggle('zombie-outbreak-toggle'), 'reason_outbreak'],
+    [!enabledToggle('disasters-toggle'), 'reason_disasters']);
+}
+
 function refreshWorldRulesRows() {
-  const fixed = isOneWorldEnabled() && !!(oneWorldInfo && oneWorldInfo.exists);
-  setSegmentedRowAvailable('gamemode-group', !fixed, 'reason_world_set');
+  const fixed = worldRulesFixed();
+  const survival = survivalReason();
+  const modeReason = fixed ? 'reason_world_set' : survival;
+  setSegmentedRowAvailable('gamemode-group', !modeReason, modeReason);
+  // Luanti and Hytale both turn Spectator into Creative. Show the real
+  // result and remember the choice for a return to Minecraft.
+  const minecraft = !EXPERIMENTAL_FORMATS.includes(selectedWorldFormat);
+  const shown = survival ? 'survival' : !minecraft && preferredGameMode === 'spectator' ? 'creative' : preferredGameMode;
+  for (const button of document.querySelectorAll('#gamemode-group .segment')) {
+    if (button.dataset.gamemode === 'spectator') {
+      button.disabled = !!modeReason || !minecraft;
+      button.title = minecraft ? '' : oneWorldText('reason_java_bedrock', 'Switch the world format to Java or Bedrock.');
+    }
+    button.classList.toggle('active', button.dataset.gamemode === shown);
+  }
   setSettingsRowAvailable('world-time-slider', !fixed, 'reason_world_set');
   const mapFormat = selectedWorldFormat === 'java' || selectedWorldFormat === 'bedrock';
   const mapWhy = why([mapFormat, 'reason_java_bedrock'], [!fixed, 'reason_world_set'], [!isLiveMode(), 'reason_live']);
@@ -4170,6 +4208,15 @@ function renderOneWorldStatus() {
 // Why a greyed row is greyed, said as what to do, in place of its description. Where that
 // is another setting on this page, the text is a link that shows it.
 const ROW_REASONS = {
+  reason_terrain_only: ['Pick a Generation Mode other than Terrain only.', 'generation-mode-select'],
+  reason_flat: ['Pick a Generation Mode with terrain.', 'generation-mode-select'],
+  reason_scale_objects: ['Set World Scale to 0.30 or more.', 'scale-value-slider'],
+  reason_scale_trees: ['Set World Scale to 0.35 or more.', 'scale-value-slider'],
+  reason_buildings: ['Turn on Buildings.', 'meld-buildings-toggle'],
+  reason_legacy: ['Turn off Legacy Trees.', 'legacy-trees-toggle'],
+  reason_map_item: ['Turn on World Map Item.', 'map-item-toggle'],
+  reason_ruins: ['Turn off Post-Apocalyptic.', 'post-apocalyptic-toggle'],
+  reason_photos: ['Choose Photos for facades.', 'facade-mode-group'],
   reason_earth: ['Switch the map to Earth.'],
   reason_moon_mars: ['Switch the map to the Moon or Mars.'],
   reason_java: ['Switch the world format to Java.'],
@@ -4193,6 +4240,7 @@ const ROW_REASONS = {
   reason_region_download: ['Pick Region Download as the OSM Data Source.', 'meld-osm-source-group'],
   reason_blueprint: ['Pick a Generation Mode other than Blueprint.', 'generation-mode-select'],
   reason_token: ['Enter a Mapillary Token.', 'mapillary-token'],
+  reason_offline: ['Turn off Offline Mode.', 'meld-offline-toggle'],
   reason_outbreak: ['Turn off Zombie Outbreak.', 'zombie-outbreak-toggle'],
   reason_disasters: ['Turn off Disasters.', 'disasters-toggle'],
   reason_moving_vehicles: ['Turn on Moving Vehicles.', 'moving-cars-toggle'],
@@ -4275,8 +4323,45 @@ function setSettingsRowAvailable(inputId, available, reason = null) {
   }
 }
 
-// Flood Level needs rivers and a sea, so Earth only, and is not for One World, whose areas
-// would each flood on their own and meet at different water levels.
+// Re-evaluate the controls before reading a request, without overwriting
+// preferences as a user switches modes, disables buildings or changes scale.
+function refreshGenerationRows() {
+  refreshDataRows();
+  const limits = currentLimits();
+  const fixed = isOneWorldEnabled() && oneWorldInfo?.exists;
+  const row = (id, reason) => setSettingsRowAvailable(id, !reason, reason);
+  row('overture-toggle', limits.footprints);
+  row('interior-toggle', limits.walls);
+  row('use-3d-toggle', limits.details);
+  row('post-apocalyptic-toggle', limits.objects);
+  row('lowered-streets-toggle', selectedWorldFormat === 'hytale' ? 'reason_not_hytale'
+    : isOneWorldEnabled() ? 'reason_not_one_world' : limits.objects);
+  row('height-multiplier-slider', fixed ? 'reason_world_set' : limits.elevation);
+  row('aws-only-elevation-toggle', selectedCelestialBody !== 'earth' ? 'reason_earth'
+    : fixed ? 'reason_world_set' : limits.elevation);
+  setSegmentedRowAvailable('field-preset-group', !limits.fields, limits.fields);
+  setSegmentedRowAvailable('christmas-group', !limits.christmas, limits.christmas);
+  setSegmentedRowAvailable('max-tree-size-group', !limits.treePack, limits.treePack);
+  const signWhy = selectedWorldFormat === 'java' ? limits.details : 'reason_java';
+  setSegmentedRowAvailable('signage-group', !signWhy, signWhy);
+  refreshGameplayRows();
+  refreshLidarRows();
+  refreshFacadeRows();
+  refreshAdvancedRows();
+}
+
+// The data panel owns the buttons' busy state. Lock the row, leaving
+// Stop reachable if the map changes bodies during an archive download.
+function refreshDataRows() {
+  for (const id of ['meld-plan-show', 'meld-prepare-check']) {
+    const row = document.getElementById(id)?.closest('.settings-row');
+    if (!row) continue;
+    const locked = selectedCelestialBody !== 'earth' && !(bakeRunning && id === 'meld-prepare-check');
+    row.classList.toggle('settings-row-unavailable', locked);
+    setRowReason(row, locked ? 'reason_earth' : null);
+  }
+}
+
 function refreshFloodRow() {
   const reason = why(
     [selectedCelestialBody === 'earth', 'reason_earth'],
@@ -4293,7 +4378,7 @@ const LASER_MIN_SCALE = 0.75;
 function refreshLidarRows() {
   const master = document.getElementById('lidar-toggle');
   if (!master) return;
-  const scale = parseFloat(document.getElementById('scale-value-slider')?.value ?? '1');
+  const scale = effectiveScale();
   const reason = why(
     [selectedCelestialBody === 'earth', 'reason_earth'],
     [!isLiveMode(), 'reason_live'],
@@ -4307,17 +4392,12 @@ function refreshLidarRows() {
     const row = document.getElementById(id);
     if (row) row.style.display = open ? '' : 'none';
   });
-  ['garden-detail-toggle', 'measured-trees-toggle', 'measured-heights-toggle', 'measured-roofs-toggle'].forEach((id) => {
-    const el = document.getElementById(id);
-    if (el) el.disabled = !open;
-  });
+  const { walls, objects } = currentLimits();
+  setSettingsRowAvailable('garden-detail-toggle', open && !objects, objects);
+  setSettingsRowAvailable('measured-trees-toggle', open);
+  setSettingsRowAvailable('measured-heights-toggle', open && !walls, walls);
+  setSettingsRowAvailable('measured-roofs-toggle', open && !walls, walls);
   document.querySelectorAll('#lidar-limit-group .segment').forEach((b) => { b.disabled = !open; });
-}
-
-// A laser switch counts only while it can be used; a greyed one is never sent as on.
-function liveLaser(id) {
-  const el = document.getElementById(id);
-  return !!(el && el.checked && !el.disabled);
 }
 
 function lidarLimitMb() {
@@ -4329,7 +4409,7 @@ function lidarLimitMb() {
 // so no two settings contradict each other and nothing is set that a run would ignore.
 function refreshAdvancedRows() {
   const val = (id) => document.getElementById(id)?.value || '';
-  const on = (id) => { const el = document.getElementById(id); return !!(el && el.checked && !el.disabled); };
+  const on = enabledToggle;
   const seg = (id) => document.querySelector(`#${id} .segment.active`)?.dataset.v || '';
   // Live builds with standard settings, so nothing here applies while it is the mode.
   const live = isLiveMode();
@@ -4344,6 +4424,7 @@ function refreshAdvancedRows() {
   const earth = selectedCelestialBody === 'earth';
   const oneWorld = isOneWorldEnabled();
   const cells = oneWorld && !!val('meld-workers-select');
+  const limits = currentLimits();
   row('meld-rocks-toggle', earth, 'reason_earth');
   row('meld-bushes-toggle', earth, 'reason_earth');
   const owChecks = [[java, 'reason_java'], [earth, 'reason_earth'], [oneWorld, 'reason_one_world']];
@@ -4351,8 +4432,12 @@ function refreshAdvancedRows() {
   const cellsWhy = why(...owChecks, [cells, 'reason_cells']);
   group('meld-piece-size-group', cells, cellsWhy);
   group('meld-snap-group', cells, cellsWhy);
-  for (const id of ['meld-margin-input', 'meld-piece-order-select', 'meld-skip-built-toggle', 'meld-stitch-map-toggle']) row(id, cells, cellsWhy);
-  row('meld-origin-input', oneWorld, why(...owChecks));
+  for (const id of ['meld-margin-input', 'meld-piece-order-select', 'meld-skip-built-toggle']) row(id, cells, cellsWhy);
+  const mapWhy = cellsWhy || (!document.getElementById('map-item-toggle').checked ? 'reason_map_item' : null);
+  row('meld-stitch-map-toggle', !mapWhy, mapWhy);
+  const existing = oneWorld && oneWorldInfo?.exists;
+  row('meld-origin-input', oneWorld && !existing, why(...owChecks, [!existing, 'reason_world_set']));
+  row('meld-seed-input', !existing, 'reason_world_set');
   row('meld-stretch-toggle', oneWorld, why(...owChecks));
   const heightWhy = why([java, 'reason_java'], [!oneWorld, 'reason_not_one_world'], [earth, 'reason_earth'],
     [on('disable-height-limit-toggle'), 'reason_height']);
@@ -4360,7 +4445,8 @@ function refreshAdvancedRows() {
   row('meld-max-y-input', !heightWhy, heightWhy);
   // Not greyed by Live: a new flat world there takes it too.
   refreshGroundLevelRow();
-  row('meld-world-border-toggle', java, 'reason_java');
+  const borderFixed = existing && oneWorldInfo.world_border;
+  row('meld-world-border-toggle', java && !borderFixed, borderFixed ? 'reason_world_set' : 'reason_java');
   const formatChecks = [[java, 'reason_java'], [!oneWorld, 'reason_not_one_world'], [!on('voxy-lod-toggle'), 'reason_voxy'],
     [!on('dh-lod-toggle'), 'reason_dh']];
   const formatWhy = why(...formatChecks);
@@ -4371,15 +4457,23 @@ function refreshAdvancedRows() {
   row('meld-rock-density-input', !rockWhy, rockWhy);
   const bushWhy = why([earth, 'reason_earth'], [on('meld-bushes-toggle'), 'reason_bushes']);
   row('meld-bush-density-input', !bushWhy, bushWhy);
-  group('meld-tree-pack-mode-group', !!val('meld-tree-pack-dir-input').trim(), 'reason_tree_folder');
+  row('meld-tree-realm-select', !limits.treePack, limits.treePack);
+  row('meld-tree-pack-dir-input', !limits.treePack, limits.treePack);
+  const packWhy = limits.treePack || (!val('meld-tree-pack-dir-input').trim() ? 'reason_tree_folder' : null);
+  group('meld-tree-pack-mode-group', !packWhy, packWhy);
   row('meld-cave-style-select', on('caves-toggle'), 'reason_caves');
   group('meld-cave-ores-group', on('caves-toggle'), 'reason_caves');
-  row('meld-archive-folder-input', seg('meld-osm-source-group') === 'archive', 'reason_archive');
-  row('meld-pbf-url-input', seg('meld-osm-source-group') === 'region', 'reason_region_download');
-  for (const id of ['meld-seed-input', 'meld-surface-patches-toggle', 'meld-buildings-toggle', 'meld-tree-realm-select',
-    'meld-tree-pack-dir-input', 'meld-overpass-input', 'meld-offline-toggle', 'meld-ram-budget-input', 'meld-threads-input']) row(id, true);
-  for (const id of ['meld-road-detail-group', 'meld-props-group', 'meld-river-bed-group', 'meld-water-detail-group',
-    'meld-climate-mode-group', 'meld-osm-source-group']) group(id, true);
+  const source = seg('meld-osm-source-group');
+  row('meld-archive-folder-input', !limits.osm && source === 'archive', limits.osm || 'reason_archive');
+  row('meld-pbf-url-input', !limits.osm && source === 'region', limits.osm || 'reason_region_download');
+  row('meld-overpass-input', !limits.osm, limits.osm);
+  group('meld-osm-source-group', !limits.osm, limits.osm);
+  row('meld-buildings-toggle', !limits.objects, limits.objects);
+  group('meld-road-detail-group', !limits.objects, limits.objects);
+  group('meld-props-group', !limits.details, limits.details);
+  for (const id of ['meld-ram-budget-input', 'meld-threads-input']) row(id, true);
+  row('meld-surface-patches-toggle', earth, 'reason_earth');
+  for (const id of ['meld-river-bed-group', 'meld-water-detail-group', 'meld-climate-mode-group']) group(id, earth, 'reason_earth');
   refreshTurnRows();
 }
 
@@ -4388,6 +4482,7 @@ function groundLevelChoice(oneWorld = isOneWorldEnabled()) {
   return groundLevelFor({
     advanced: meldOn(),
     typed: document.getElementById('meld-ground-level-input')?.value || '',
+    disasters: enabledToggle('disasters-toggle'),
     earth: selectedCelestialBody === 'earth',
     oneWorld,
     terrain: document.getElementById('generation-mode-select')?.value !== 'geo-only',
@@ -4396,8 +4491,16 @@ function groundLevelChoice(oneWorld = isOneWorldEnabled()) {
 }
 
 function refreshGroundLevelRow() {
-  const { why } = groundLevelChoice();
+  const { level, why } = groundLevelChoice();
   setSettingsRowAvailable('meld-ground-level-input', !why, why);
+  const field = document.getElementById('meld-ground-level-input');
+  // Keep the requested height for later, showing the actual level alongside
+  // it when the disasters pack needs more stone below the surface.
+  const adjustment = document.getElementById('ground-level-adjustment');
+  const disasters = enabledToggle('disasters-toggle');
+  field.placeholder = String(disasters ? DISASTER_GROUND_LEVEL : DEFAULT_GROUND_LEVEL);
+  adjustment.hidden = !!why || !disasters || !(parseInt(field.value, 10) < level);
+  adjustment.value = adjustment.hidden ? '' : '→ ' + level;
 }
 
 // Shows an existing One World's level; greyed before it is written, so the field does not snap it.
@@ -4411,7 +4514,13 @@ function initAdvancedRows() {
   const modal = document.getElementById('settings-modal');
   if (!modal) return;
   // Any change in Settings can be the one a row depends on; the check is cheap.
-  for (const ev of ['change', 'input', 'click']) modal.addEventListener(ev, () => setTimeout(refreshAdvancedRows, 0));
+  // Plan and Resume can read flags synchronously after a programmatic
+  // change. Update the dependencies before the event reaches document.
+  modal.addEventListener('change', refreshAdvancedRows);
+  modal.addEventListener('click', (event) => {
+    if (event.target.closest('.segment')) refreshAdvancedRows();
+  });
+  document.getElementById('meld-tree-pack-dir-input')?.addEventListener('input', refreshAdvancedRows);
   refreshAdvancedRows();
 }
 
@@ -4430,7 +4539,7 @@ function writeOneWorldRestore(record) {
 
 function controlValue(el) {
   if (el.type === 'checkbox') return el.checked;
-  return el.type === 'text' ? el.value : parseFloat(el.value);
+  return el.type === 'text' || el.tagName === 'SELECT' ? el.value : parseFloat(el.value);
 }
 
 function writeControl(el, value) {
@@ -4438,7 +4547,7 @@ function writeControl(el, value) {
   if (el.type === 'checkbox') el.checked = !!value;
   else el.value = value;
   el.dispatchEvent(new Event('input', { bubbles: true }));
-  el.dispatchEvent(new Event('change', { bubbles: true }));
+  el.dispatchEvent(new CustomEvent('change', { bubbles: true, detail: { oneWorldPin: true } }));
 }
 
 // Pins a control to the world's value, remembering the user's own once.
@@ -4468,15 +4577,6 @@ function refreshJavaOnlyRows(format) {
   refreshMcVersionRow(format);
   refreshLodRows(format);
   setSettingsRowAvailable('bake-lighting-toggle', java, 'reason_java');
-  const signWhy = why([java, 'reason_java'], [selectedCelestialBody === 'earth', 'reason_earth']);
-  setSegmentedRowAvailable('signage-group', !signWhy, signWhy);
-}
-
-// The LOD caches: Java only. A One World rebuilds them over every area after each run; Live tiles
-// leave them out.
-function lodOn(id) {
-  const el = document.getElementById(id);
-  return !!(el && el.checked && !el.disabled);
 }
 
 function refreshLodRows(format) {
@@ -4485,14 +4585,37 @@ function refreshLodRows(format) {
   setSettingsRowAvailable('dh-lod-toggle', !reason, reason);
 }
 
-function restoreNaturalRows() {
-  const java = selectedWorldFormat === 'java';
-  setSettingsRowAvailable('scale-value-slider', selectedCelestialBody === 'earth', 'reason_earth');
-  setSettingsRowAvailable('height-multiplier-slider', true);
-  setSettingsRowAvailable('aws-only-elevation-toggle', selectedCelestialBody === 'earth', 'reason_earth');
+// A flat One World can only take flat areas. Terrain worlds still allow
+// switching between the three terrain modes (including Blueprint).
+function pinWorldTerrain(terrain) {
+  const id = 'generation-mode-select';
+  const select = document.getElementById(id);
+  const flat = terrain === false;
+  const pinned = typeof terrain === 'boolean';
+  for (const option of select.options) {
+    option.disabled = pinned && (option.value === 'geo-only') !== flat;
+  }
+  setSettingsRowAvailable(id, !flat && selectedCelestialBody === 'earth',
+    flat ? 'reason_world_set' : 'reason_earth');
+  if (flat) pinControl(id, 'geo-only');
+  else if (!pinned) pinControl(id, null);
+  else if (select.value === 'geo-only') {
+    const saved = readOneWorldRestore()[id];
+    // Moving from a flat world to terrain restores a compatible preference
+    // outright. Only a personal Flat choice needs a temporary replacement.
+    pinControl(id, ['geo-terrain', 'blueprint', 'terrain-only'].includes(saved) ? null : 'geo-terrain');
+  }
+}
+
+function refreshPinnedRows() {
+  refreshScaleDisplay();
+  const reason = why([selectedCelestialBody === 'earth', 'reason_earth'],
+    [!oneWorldPinned || !oneWorldInfo?.exists, 'reason_world_set']);
+  setSettingsRowAvailable('scale-value-slider', !reason, reason);
   refreshLodRows();
-  setSettingsRowAvailable('disable-height-limit-toggle', true);
   refreshHeightLimitRow();
+  refreshGenerationRows();
+  refreshSettingsState();
 }
 
 // Rotation stays 0 and the build height extended while the mode is on; scale, build height
@@ -4502,37 +4625,38 @@ function applyOneWorldPins(info) {
   const rotationInput = document.getElementById('rotation-angle-input');
   if (rotationInput && parseFloat(rotationInput.value) !== 0 && window.updateRotation) window.updateRotation(0);
   refreshTurnRows();
-  setSettingsRowAvailable('lowered-streets-toggle', false, 'reason_not_one_world');
   postToMap({ type: 'setRotationLocked', locked: true });
   syncShapesRect();
 
   const exists = !!(info && info.exists);
+  pinWorldTerrain(exists ? info.terrain : null);
+  pinControl('aws-only-elevation-toggle',
+    exists && typeof info.aws_only_elevation === 'boolean' ? info.aws_only_elevation : null);
+  pinControl('map-item-toggle', exists && typeof info.map_item === 'boolean' ? info.map_item : null);
+  pinControl('meld-world-border-toggle', exists && info.world_border ? true : null);
   pinControl('scale-value-slider', exists && typeof info.scale === 'number' ? info.scale : null);
   pinControl('height-multiplier-slider',
     exists && typeof info.height_multiplier === 'number' ? info.height_multiplier : null);
   pinControl('disable-height-limit-toggle',
     exists && typeof info.disable_height_limit === 'boolean' ? info.disable_height_limit : true);
   pinGroundLevel(exists && typeof info.ground_level === 'number' ? String(info.ground_level) : null);
-  restoreNaturalRows();
-  setSettingsRowAvailable('disable-height-limit-toggle', false, 'reason_not_one_world');
-  if (exists) {
-    setSettingsRowAvailable('scale-value-slider', false, 'reason_world_set');
-    setSettingsRowAvailable('height-multiplier-slider', false, 'reason_world_set');
-    setSettingsRowAvailable('aws-only-elevation-toggle', false, 'reason_world_set');
-  }
+  refreshPinnedRows();
 }
 
 function releaseOneWorldPins() {
   if (!oneWorldPinned) return;
   oneWorldPinned = false;
+  pinWorldTerrain(null);
+  pinControl('aws-only-elevation-toggle', null);
+  pinControl('map-item-toggle', null);
+  pinControl('meld-world-border-toggle', null);
   pinControl('scale-value-slider', null);
   pinControl('height-multiplier-slider', null);
   pinControl('disable-height-limit-toggle', null);
   pinGroundLevel(null);
-  setSettingsRowAvailable('lowered-streets-toggle', true);
   refreshTurnRows();
   if (window.refreshAlignStreets) window.refreshAlignStreets();
-  restoreNaturalRows();
+  refreshPinnedRows();
   postToMap({ type: 'setRotationLocked', locked: false });
   postToMap({ type: 'setShapesMode', mode: '' });
 }
@@ -4541,7 +4665,7 @@ function releaseOneWorldPins() {
 // drawn shapes (the map outlines it), and in pieces the shapes are the plan mask.
 function syncShapesRect() {
   const meld = meldOn();
-  const pieces = meld && document.getElementById('meld-workers-select').value;
+  const pieces = parallelCellsEnabled();
   if (oneWorldPinned) postToMap({ type: 'setShapesMode', mode: !meld ? 'locked' : pieces ? 'pieces' : 'rect' });
   if (!outline && selectedShapes && wantsShapesMask() !== shapesWritten) writeShapesMask();
   refreshBboxSelectionInfo();
@@ -4552,7 +4676,7 @@ document.addEventListener('change', syncShapesRect);
 let builtAreas = [];
 function setBuiltAreas(areas) {
   builtAreas = areas;
-  document.getElementById('plan-expand-button').hidden = !areas.length;
+  document.getElementById('plan-expand-button').hidden = !areas.length || isLiveMode();
 }
 
 function clearOneWorldOverlays() {
@@ -4585,7 +4709,8 @@ async function refreshOneWorldState() {
   refreshOneWorldRow();
   redrawProjects();
   refreshLiveRows();
-  refreshLidarRows();
+  refreshGenerationRows();
+  refreshLodRows();
   refreshFloodRow();
   refreshStartButton();
   if (!isOneWorldEnabled()) {
@@ -4613,6 +4738,7 @@ async function refreshOneWorldState() {
     if (seq !== oneWorldRefreshSeq) return;
     console.error('Failed to read the One World:', error);
     oneWorldInfo = null;
+    releaseOneWorldPins();
     setOneWorldStatus(String(error), 'error');
     clearOneWorldOverlays();
     return;
@@ -4631,7 +4757,6 @@ async function refreshOneWorldState() {
   }
   oneWorldInfo = info;
   applyOneWorldPins(info);
-  refreshWorldRulesRows();
   if (!isWorldNameEditing()) refreshWorldNameEditUI();
   renderOneWorldStatus();
   // An existing world takes no size estimate, a new one does; the rest of the line stays as it is.
@@ -4704,13 +4829,20 @@ async function prepareOneWorldRun(held = false) {
     renderOneWorldStatus();
     return false;
   }
+  const destination = savePath;
+  const folder = oneWorldFolderName();
+  const mode = oneWorldMode();
+  const stillSelected = () => isOneWorldEnabled() && oneWorldMode() === mode
+    && savePath === destination && oneWorldFolderName() === folder;
   let info;
   try {
     info = await fetchOneWorldInfo();
   } catch (error) {
+    if (!stillSelected()) return false;
     setOneWorldStatus(String(error), 'error');
     return false;
   }
+  if (!stillSelected()) return false;
   oneWorldInfo = info;
   applyOneWorldPins(info);
   renderOneWorldStatus();
@@ -4731,7 +4863,9 @@ async function prepareOneWorldRun(held = false) {
     setOneWorldStatus(String(error), 'error');
     return false;
   }
-  return overlap > 0 ? confirmOneWorldOverlap(overlap) : true;
+  if (!stillSelected()) return false;
+  if (overlap > 0 && !(await confirmOneWorldOverlap(overlap))) return false;
+  return stillSelected();
 }
 
 function postToMap(message) {
@@ -4745,11 +4879,13 @@ function postToMap(message) {
 
 function currentTurnBlocks() {
   const climate = document.querySelector('#meld-climate-mode-group .segment.active')?.dataset.v;
-  return turnBlocks({
+  const blocks = turnBlocks({
     oneWorld: oneWorldPinned,
     earth: selectedCelestialBody === 'earth',
-    perPositionClimate: meldOn() && climate === 'per-position',
+    perPositionClimate: !isLiveMode() && selectedCelestialBody === 'earth' && meldOn() && climate === 'per-position',
   });
+  if (!blocks.align) blocks.align = currentLimits().objects;
+  return blocks;
 }
 
 // What the next run turns by, as the rows show it.
@@ -4790,24 +4926,44 @@ let turnBusy = false;
 let turnPending = false;  // a request came due while another was out
 let turnTimer = null;
 
+// Offline, a turned rectangle must be in the cache for every chosen source.
+// Both the turn outline and Download Plan depend on the same settings.
+function previewInputs() {
+  return {
+    sources: {
+      worldScale: effectiveScale(),
+      generationMode: document.getElementById("generation-mode-select").value,
+      celestialBodyName: selectedCelestialBody,
+      canopyHeightEnabled: enabledToggle('canopy-height-toggle'),
+      lidarEnabled: enabledToggle('lidar-toggle'),
+      gardenDetailEnabled: enabledToggle('garden-detail-toggle'),
+      measuredTreesEnabled: enabledToggle('measured-trees-toggle'),
+      measuredHeightsEnabled: enabledToggle('measured-heights-toggle'),
+      measuredRoofsEnabled: enabledToggle('measured-roofs-toggle'),
+      lidarMaxMb: lidarLimitMb(),
+      overtureEnabled: enabledToggle('overture-toggle'),
+      awsOnlyElevation: isOneWorldEnabled() && typeof oneWorldInfo?.aws_only_elevation === 'boolean'
+        ? oneWorldInfo.aws_only_elevation : enabledToggle('aws-only-elevation-toggle'),
+      offline: offlineModeOn(),
+    },
+    // Neither preview consumes the next run's pending retry or skipped cells.
+    flags: meldFlags({ oneWorld: false, java: true, caves: false, extendHeight: false, lods: false, plan: true }),
+  };
+}
+
 // What the next run would turn, or null when it builds the selection as it is.
 function turnRequestNow() {
   const { align: alignOn, angle } = currentTurn();
   const b = (selectedBBox || '').trim().split(/[,\s]+/).map(Number);
   const area = b.length === 4 && b.every(Number.isFinite) && b[0] !== b[2] && b[1] !== b[3];
   if (!area || selectedShapes || isOneWorldEnabled() || (!alignOn && Math.abs(angle) < 0.001)) return null;
-  const mode = document.getElementById('generation-mode-select').value;
   return {
     bounds: [Math.min(b[0], b[2]), Math.min(b[1], b[3]), Math.max(b[0], b[2]), Math.max(b[1], b[3])],
     args: {
       bboxText: selectedBBox,
-      worldScale: parseFloat(document.getElementById('scale-value-slider').value) || 1,
-      generationMode: mode,
-      celestialBodyName: selectedCelestialBody,
+      ...previewInputs(),
       rotationAngle: alignOn ? 0 : angle,
       alignToStreets: alignOn,
-      offline: offlineModeOn(),
-      flags: meldFlags({ oneWorld: false, java: true, caves: false, extendHeight: false, lods: false, plan: true, forKey: true }),
     },
   };
 }
@@ -4848,7 +5004,7 @@ async function runTurnPreview() {
   }
   if (turnRequest === request && corners) postToMap({ type: 'turnPreview', corners, angle });
   // A plan on show was made before the turn was known.
-  if (turnRequest === request && request.args.alignToStreets) refreshDataPlan();
+  if (turnRequest === request && request.args.alignToStreets) refreshDataPlan(true);
   if (turnPending) {
     turnPending = false;
     runTurnPreview();
@@ -4880,10 +5036,18 @@ function liveHasSelection() {
 }
 
 function loadLiveInfo() {
-  if (liveInfoLoading) return liveInfoLoading;
   const key = (savePath || '') + '|' + oneWorldFolderName();
-  liveInfoLoading = invoke('gui_live_info', { savePath: savePath || '', worldName: oneWorldFolderName() })
+  if (liveInfoLoading?.key === key) return liveInfoLoading.request;
+  // Only Automatic applies until the version list for this world arrives.
+  const select = document.getElementById('live-version-select');
+  while (select.options.length > 1) select.remove(1);
+  select.options[0].textContent = oneWorldText('live_version_auto', 'Automatic');
+  const request = invoke('gui_live_info', { savePath: savePath || '', worldName: oneWorldFolderName() })
     .then((info) => {
+      if (liveInfoLoading?.request !== request || key !== (savePath || '') + '|' + oneWorldFolderName()) return null;
+      // Manifest failures resolve with an empty list. Keep the saved version
+      // and let Play retry rather than silently starting on Automatic.
+      if (info.error) return info;
       liveInfo = info;
       liveInfoKey = key;
       fillLiveVersions();
@@ -4893,8 +5057,11 @@ function loadLiveInfo() {
       console.error('Failed to read live mode info:', error);
       return null;
     })
-    .finally(() => { liveInfoLoading = null; });
-  return liveInfoLoading;
+    .finally(() => {
+      if (liveInfoLoading?.request === request) liveInfoLoading = null;
+    });
+  liveInfoLoading = { key, request };
+  return request;
 }
 
 function fillLiveVersions() {
@@ -4917,6 +5084,7 @@ function fillLiveVersions() {
   }
   const saved = localStorage.getItem(LIVE_VERSION_KEY) || '';
   select.value = versions.includes(saved) ? saved : '';
+  refreshSettingsState();
 }
 
 function labelLiveViewDistances() {
@@ -4930,19 +5098,25 @@ function labelLiveViewDistances() {
 // The version, view distance and LAN only mean something in Live, and stay put while it runs.
 function refreshLiveRows() {
   const live = isLiveMode();
+  document.getElementById('plan-expand-button').hidden = live || !builtAreas.length;
   for (const id of ['live-version-row', 'live-view-distance-row', 'live-lan-row']) {
     const row = document.getElementById(id);
     if (row) row.style.display = live ? '' : 'none';
   }
   document.getElementById('one-world-stack')?.classList.toggle('is-open', live);
-  setSettingsRowAvailable('live-version-select', !liveActive(), 'reason_live_running');
-  setSettingsRowAvailable('live-view-distance-select', !liveActive(), 'reason_live_running');
-  setSettingsRowAvailable('live-lan-toggle', !liveActive(), 'reason_live_running');
+  // Live needs the server manifest and new map data for each tile. Leave
+  // Offline Mode reachable so the user can resolve the conflict here.
+  setSettingsRowAvailable('meld-offline-toggle', !liveActive(), 'reason_live_running');
+  const reason = liveActive() ? 'reason_live_running' : offlineModeOn() ? 'reason_offline' : null;
+  for (const id of ['live-version-select', 'live-view-distance-select', 'live-lan-toggle']) {
+    setSettingsRowAvailable(id, !reason, reason);
+  }
   // The world the session plays is fixed until it ends.
   setSettingsRowAvailable('save-path-input', !liveActive(), 'reason_live_running');
+  document.getElementById('save-path-browse').disabled = liveActive();
   if (!isWorldNameEditing()) refreshWorldNameEditUI();
   if (liveInfo && liveInfoKey !== (savePath || '') + '|' + oneWorldFolderName()) liveInfo = null;
-  if (live && !liveInfo) loadLiveInfo();
+  if (live && !liveInfo && !reason) loadLiveInfo();
 }
 
 // In Live the main button starts and stops the session.
@@ -5165,10 +5339,24 @@ function showLiveRefusal(text) {
 
 async function startLive() {
   if (liveActive()) return;
+  if (offlineModeOn()) {
+    showLiveRefusal(oneWorldText('reason_offline', 'Turn off Offline Mode.'));
+    return;
+  }
   if (!savePath) {
     showLiveRefusal(oneWorldText('one_world_no_save_path', 'Set the Minecraft saves folder in Settings first'));
     return;
   }
+  const destination = savePath;
+  const folder = oneWorldFolderName();
+  const ready = () => !liveActive() && isLiveMode() && !offlineModeOn()
+    && destination === savePath && folder === oneWorldFolderName();
+  const info = liveInfo || await loadLiveInfo();
+  if (!info || info.error) {
+    if (ready()) showLiveRefusal(info?.error || oneWorldText('live_stage_failed', 'Live mode stopped because of an error.'));
+    return;
+  }
+  if (!ready()) return;
   // A lock is left to the backend: it may be a server an earlier Arnis left running.
   const world = oneWorldInfo;
   if (world && world.foreign) {
@@ -5188,7 +5376,7 @@ async function startLive() {
     if (!(await confirmLiveEula())) return;
     acceptEula = true;
   }
-  if (liveActive() || !isLiveMode()) return;
+  if (!ready()) return;
 
   const settings = readGenerationSettings(true);
   let spawnPoint = null;
@@ -5419,7 +5607,10 @@ function onLiveStatus() {
   redrawProjects();
   refreshBedrockAvailability();
   // The selection was the start area; while the session runs the card says nothing about it.
-  document.body.classList.toggle('live-running', liveActive());
+  if (document.body.classList.contains('live-running') !== liveActive()) {
+    document.body.classList.toggle('live-running', liveActive());
+    refreshSettingsState();
+  }
   renderLivePlayers();
   renderOneWorldStatus();
   postToMap({
@@ -5497,7 +5688,7 @@ function initOneWorld() {
       btn.classList.add('active');
       refreshOneWorldDesc();
       refreshOneWorldState();
-      refreshGameplayRows();
+      pushMeldToMap();
       refreshWorldTypeRow();
       refreshMcVersionRow();
       refreshWorldRulesRows();
@@ -5506,7 +5697,16 @@ function initOneWorld() {
   });
   refreshOneWorldDesc();
   const mode = document.getElementById('generation-mode-select');
-  if (mode) mode.addEventListener('change', renderOneWorldStatus);
+  if (mode) mode.addEventListener('change', (event) => {
+    // Choosing an available terrain mode (including Revert) replaces the
+    // Flat preference, but an automatic switch for this world never does.
+    if (oneWorldPinned && !mode.disabled && !event.detail?.oneWorldPin) {
+      const saved = readOneWorldRestore();
+      delete saved[mode.id];
+      writeOneWorldRestore(saved);
+    }
+    renderOneWorldStatus();
+  });
   // Minecraft may have opened or closed the world meanwhile.
   window.addEventListener('focus', () => {
     if (isOneWorldEnabled() && generationButtonEnabled) refreshOneWorldState();
@@ -5549,37 +5749,30 @@ let bakeRunning = false;
 // Central setter so every place that toggles generation state also ends a
 // world-name edit (blocked while a generation is in flight - see
 // canEditCustomWorldName()).
-function setGenerationButtonEnabled(enabled) {
+function setGenerationButtonEnabled(enabled, prewarm = false) {
   generationButtonEnabled = enabled;
   if (!enabled) document.getElementById('run-confirm').hidden = true;
-  showRunControls(!enabled);
+  showRunControls(!enabled, prewarm);
   redrawProjects();
   refreshWorldNameEditUI();
   // The two jobs exclude each other in the backend, so the other one greys out.
   refreshPrecomputeButton();
 }
 
-/**
- * Initiates the world generation process
- * Validates required inputs and sends generation parameters to the backend
- * @returns {Promise<void>}
- */
 // The generation settings as the backend commands name them. A One World that exists
 // fixes its scale, height and ground level, and sends those instead.
 function readGenerationSettings(oneWorld) {
   const segment = (group, key, fallback) => {
     const btn = document.querySelector(`#${group} .segment.active`);
-    return btn ? btn.dataset[key] : fallback;
+    return btn && !btn.disabled ? btn.dataset[key] : fallback;
   };
   const checked = (id) => document.getElementById(id).checked;
   // Disabled means unsupported for this format or mode, so never send a stale tick.
-  const live = (id) => checked(id) && !document.getElementById(id).disabled;
   const heightLimitToggle = document.getElementById("disable-height-limit-toggle");
   let disableHeightLimit = !heightLimitToggle.disabled && heightLimitToggle.checked;
-  let scale = parseFloat(document.getElementById("scale-value-slider").value);
+  const scale = effectiveScale();
   let heightMultiplier = parseFloat(document.getElementById("height-multiplier-slider").value) || 1;
   if (oneWorld && oneWorldInfo && oneWorldInfo.exists) {
-    if (typeof oneWorldInfo.scale === 'number') scale = oneWorldInfo.scale;
     if (typeof oneWorldInfo.height_multiplier === 'number') heightMultiplier = oneWorldInfo.height_multiplier;
     if (typeof oneWorldInfo.disable_height_limit === 'boolean') disableHeightLimit = oneWorldInfo.disable_height_limit;
   } else if (oneWorld) {
@@ -5592,42 +5785,44 @@ function readGenerationSettings(oneWorld) {
   const floodSlider = document.getElementById("flood-level-slider");
   return {
     worldScale: scale,
-    heightMultiplier: heightMultiplier,
+    heightMultiplier: currentLimits().elevation && !oneWorld ? 1 : heightMultiplier,
     // Unavailable means not for this body or mode, so a stale value is not sent.
     floodLevel: floodSlider.disabled ? 0 : (parseInt(floodSlider.value, 10) || 0),
     groundLevel: groundLevel,
-    generationMode: document.getElementById("generation-mode-select").value,
-    winterEnabled: checked("winter-toggle"),
-    christmas: segment("christmas-group", "christmas", "auto"),
-    postApocalypticEnabled: checked("post-apocalyptic-toggle"),
-    interiorEnabled: checked("interior-toggle"),
+    generationMode: selectedCelestialBody === 'earth' ? document.getElementById("generation-mode-select").value : 'terrain-only',
+    winterEnabled: enabledToggle("winter-toggle"),
+    christmas: segment("christmas-group", "christmas", "off"),
+    postApocalypticEnabled: enabledToggle("post-apocalyptic-toggle"),
+    interiorEnabled: enabledToggle("interior-toggle"),
     fillgroundEnabled: checked("fillground-toggle"),
-    cavesEnabled: checked("caves-toggle"),
-    legacyTreesEnabled: checked("legacy-trees-toggle"),
+    cavesEnabled: enabledToggle("caves-toggle"),
+    legacyTreesEnabled: enabledToggle("legacy-trees-toggle"),
     maxTreeSize: segment("max-tree-size-group", "maxTreeSize", "giant"),
     fieldPreset: segment("field-preset-group", "fieldPreset", "patchwork"),
-    canopyHeightEnabled: checked("canopy-height-toggle"),
-    lidarEnabled: liveLaser("lidar-toggle"),
-    gardenDetailEnabled: liveLaser("garden-detail-toggle"),
-    measuredTreesEnabled: liveLaser("measured-trees-toggle"),
-    measuredHeightsEnabled: liveLaser("measured-heights-toggle"),
-    measuredRoofsEnabled: liveLaser("measured-roofs-toggle"),
+    canopyHeightEnabled: enabledToggle("canopy-height-toggle"),
+    lidarEnabled: enabledToggle("lidar-toggle"),
+    gardenDetailEnabled: enabledToggle("garden-detail-toggle"),
+    measuredTreesEnabled: enabledToggle("measured-trees-toggle"),
+    measuredHeightsEnabled: enabledToggle("measured-heights-toggle"),
+    measuredRoofsEnabled: enabledToggle("measured-roofs-toggle"),
     lidarMaxMb: lidarLimitMb(),
-    overtureEnabled: checked("overture-toggle"),
-    use3dEnabled: checked("use-3d-toggle"),
+    overtureEnabled: enabledToggle("overture-toggle"),
+    use3dEnabled: enabledToggle("use-3d-toggle"),
     disableHeightLimit: disableHeightLimit,
-    awsOnlyElevation: checked("aws-only-elevation-toggle"),
-    bakeLightingEnabled: live("bake-lighting-toggle"),
-    voxyLodEnabled: live("voxy-lod-toggle"),
-    dhLodEnabled: live("dh-lod-toggle"),
-    gamemode: segment("gamemode-group", "gamemode", "creative"),
+    awsOnlyElevation: oneWorld && typeof oneWorldInfo?.aws_only_elevation === 'boolean'
+      ? oneWorldInfo.aws_only_elevation : enabledToggle('aws-only-elevation-toggle'),
+    bakeLightingEnabled: enabledToggle("bake-lighting-toggle"),
+    voxyLodEnabled: enabledToggle("voxy-lod-toggle"),
+    dhLodEnabled: enabledToggle("dh-lod-toggle"),
+    gamemode: survivalReason() ? 'survival' : segment('gamemode-group', 'gamemode', 'creative'),
     worldTime: worldTime,
     worldType: segment("world-type-group", "worldType", "void"),
     mcVersion: getMcVersion(),
     mobSpawning: getMobSpawning(),
-    mapItem: checked("map-item-toggle"),
-    signage: segment("signage-group", "signage", "basic"),
-    mapillaryToken: getMapillaryToken(),
+    mapItem: oneWorld && typeof oneWorldInfo?.map_item === 'boolean'
+      ? oneWorldInfo.map_item : enabledToggle('map-item-toggle'),
+    signage: segment("signage-group", "signage", "none"),
+    mapillaryToken: getFacadesEnabled() ? getMapillaryToken() : '',
     facadesEnabled: getFacadesEnabled(),
     facadeMode: getEffectiveFacadeMode(),
     buildingFacadesEnabled: getBuildingFacadesEnabled(),
@@ -5661,6 +5856,15 @@ async function startGeneration(confirmed = false, prewarm = false) {
   if (!prewarm && liveActive()) {
     stopLive();
     return;
+  }
+  const destination = selectedWorldFormat;
+  const pending = pendingSavePaths.get(SAVE_PATHS[destination].inputId);
+  if (pending) {
+    // A held confirmation, retry or resume belongs to the original job. A
+    // folder edit can select a different world during validation.
+    const selection = isPiecesJob() ? currentCellsKey() : null;
+    if (!(await pending) || destination !== selectedWorldFormat
+      || selection !== (isPiecesJob() ? currentCellsKey() : null)) return;
   }
   if (generationButtonEnabled === false) {
     return;
@@ -5696,6 +5900,9 @@ async function startGeneration(confirmed = false, prewarm = false) {
     return;
   }
   const cells = isPiecesJob();
+  if (cells && !planMaskReady()) return;
+  const selectedCells = cells ? currentCellsKey() : null;
+  const skipBuilt = cells && enabledToggle('meld-skip-built-toggle');
   if (confirmed !== true && cells) {
     askRunConfirm();
     return;
@@ -5705,7 +5912,7 @@ async function startGeneration(confirmed = false, prewarm = false) {
   // Claim the guard before the first await. gui_create_world and gui_start_generation are
   // both awaited round-trips, so leaving the claim until after them lets a second click
   // through and starts a parallel run against the same process-global world floor.
-  setGenerationButtonEnabled(false);
+  setGenerationButtonEnabled(false, prewarm);
   let started = false;
 
   try {
@@ -5727,40 +5934,16 @@ async function startGeneration(confirmed = false, prewarm = false) {
       if (info && info.textContent === STARTING_MESSAGE) info.textContent = "";
       return;
     }
+    // The overlap check yields to the UI. A retry or a held confirmation
+    // is valid only for the exact cut of the world that the player saw.
+    if (cells && (!planMaskReady() || selectedCells !== currentCellsKey()
+      || skipBuilt !== enabledToggle('meld-skip-built-toggle'))) return;
     lastRunOneWorld = oneWorld;
     lastRunPrewarm = prewarm;
     const place = oneWorld && !prewarm && document.getElementById('advanced-meld-features-toggle').checked
       ? placeForRun(searchedPlace, selectedBBox) : '';
     runPlace = place && oneWorldInfo && !oneWorldInfo.area_count ? { name: place, path: oneWorldInfo.world_path } : null;
 
-    // Auto-create world for Java format (a One World is resolved by the backend)
-    if (selectedWorldFormat === 'java' && !oneWorld && !prewarm) {
-      if (!savePath) {
-        console.warn("Cannot create world: save path not set");
-        return;
-      }
-      try {
-        const requestedName = pendingWorldName() || null;
-        const worldName = await invoke('gui_create_world', { savePath: savePath, worldName: requestedName });
-        if (worldName) {
-          worldPath = worldName;
-          // Used up: the world after this one gets the default name again
-          // unless it is named too.
-          if (requestedName) customWorldName = "";
-          setWorldNameLabel(basenameFromPath(worldName));
-        }
-      } catch (error) {
-        handleWorldSelectionError(error);
-        return;
-      }
-    }
-
-    // Clear any existing world preview since we're generating a new one.
-    // A One World keeps its areas on the map; the new one joins them at the end.
-    if (!oneWorld && !prewarm) notifyWorldChanged();
-    if (oneWorld) setWorldNameLabel(oneWorldFolderName());
-
-    // Get the map iframe reference
     const mapFrame = document.querySelector('.map-container');
     // Get spawn point coordinates if marker exists
     let spawnPoint = null;
@@ -5774,14 +5957,16 @@ async function startGeneration(confirmed = false, prewarm = false) {
     }
 
     const settings = readGenerationSettings(oneWorld);
-
-    // Get telemetry consent (defaults to false if not set)
-    const telemetryConsent = window.getTelemetryConsent ? window.getTelemetryConsent() : false;
+    if (prewarm) {
+      // The cache download does not fetch street-level imagery.
+      settings.facadesEnabled = false;
+      settings.mapillaryToken = '';
+    }
 
     // Get rotation angle; with Align to Streets the backend measures it from the buildings
-    var turn = currentTurn();
-    var alignToStreets = !oneWorld && turn.align;
-    var rotationAngle = oneWorld ? 0 : turn.angle;
+    const turn = currentTurn();
+    const alignToStreets = !oneWorld && turn.align;
+    const rotationAngle = oneWorld ? 0 : turn.angle;
 
     const flags = meldFlags({
       oneWorld: oneWorld,
@@ -5793,43 +5978,75 @@ async function startGeneration(confirmed = false, prewarm = false) {
     });
     // meldFlags skips the Advanced settings Hytale holds off, but Offline Mode still applies.
     if (!document.getElementById('advanced-meld-features-toggle').checked && offlineModeOn()) flags.push('--offline');
-    // Held or retried as a job in cells: it runs as one, or not at all.
-    if (cells && !prewarm && !flags.some((f) => f.startsWith('--one-world-workers='))) return;
+    // During the overlap check the user could have switched to a cell job
+    // that has never been confirmed, or switched away from the one they held.
+    if (cells !== flags.some((f) => f.startsWith('--one-world-workers='))) return;
+    if (cells && !planMaskReady()) return;
 
-    // Pass the selected options to the Rust backend
-    await invoke("gui_start_generation", {
-        ...settings,
-        bboxText: selectedBBox,
-        ...generationTarget({ prewarm, oneWorld, savePath, worldPath }),
-        bedrockSavePath: bedrockSavePath,
-        luantiSavePath: luantiSavePath,
-        hytaleSavePath: hytaleSavePath,
-        spawnPoint: spawnPoint,
-        telemetryConsent: telemetryConsent || false,
-        worldFormat: getEffectiveWorldFormat(),
-        rotationAngle: rotationAngle,
-        alignToStreets: alignToStreets,
-        loweredStreets: !oneWorld && document.getElementById("lowered-streets-toggle").checked,
-        celestialBodyName: selectedCelestialBody,
-        pauseMenu: gameplayToggle('discoveries-toggle'),
-        discoveries: gameplayToggle('discoveries-toggle'),
-        trafficLights: gameplayToggle('traffic-lights-toggle'),
-        movingVehicles: gameplayToggle('moving-cars-toggle'),
-        policeChase: gameplayToggle('police-chase-toggle'),
-        pedestrians: gameplayToggle('pedestrians-toggle'),
-        rides: gameplayToggle('rides-toggle'),
-        zombieOutbreak: gameplayToggle('zombie-outbreak-toggle'),
-        disasters: gameplayToggle('disasters-toggle'),
-        bodyGravity: gameplayToggle('body-gravity-toggle'),
-        oneWorld: oneWorld,
-        oneWorldName: oneWorld ? oneWorldFolderName() : "",
-        flags: [...flags, ...(prewarm ? ["--prewarm"] : [])],
-        openFolder: !prewarm && document.getElementById("open-folder-toggle")?.checked === true,
-        selectionShapes: generationShapes({ oneWorld, shapes: selectedShapes })
-    });
+    // Freeze the selection, destination and options together before creating
+    // a Java world. The folder operation can outlast a switch to another format.
+    const request = {
+      ...settings,
+      bboxText: selectedBBox,
+      ...generationTarget({ prewarm, oneWorld, savePath, worldPath }),
+      bedrockSavePath,
+      luantiSavePath,
+      hytaleSavePath,
+      spawnPoint,
+      worldFormat: getEffectiveWorldFormat(),
+      rotationAngle,
+      alignToStreets,
+      loweredStreets: !oneWorld && enabledToggle("lowered-streets-toggle"),
+      celestialBodyName: selectedCelestialBody,
+      pauseMenu: enabledToggle('discoveries-toggle'),
+      discoveries: enabledToggle('discoveries-toggle'),
+      trafficLights: enabledToggle('traffic-lights-toggle'),
+      movingVehicles: enabledToggle('moving-cars-toggle'),
+      policeChase: enabledToggle('police-chase-toggle'),
+      pedestrians: enabledToggle('pedestrians-toggle'),
+      rides: enabledToggle('rides-toggle'),
+      zombieOutbreak: enabledToggle('zombie-outbreak-toggle'),
+      disasters: enabledToggle('disasters-toggle'),
+      bodyGravity: enabledToggle('body-gravity-toggle'),
+      oneWorld: oneWorld,
+      oneWorldName: oneWorld ? oneWorldFolderName() : "",
+      flags: [...flags, ...(prewarm ? ["--prewarm"] : [])],
+      openFolder: !prewarm && document.getElementById("open-folder-toggle")?.checked === true,
+      selectionShapes: generationShapes({ oneWorld, shapes: selectedShapes })
+    };
+    if (request.worldFormat === 'java' && !oneWorld && !prewarm) {
+      if (!savePath) {
+        console.warn("Cannot create world: save path not set");
+        return;
+      }
+      try {
+        const requestedName = pendingWorldName() || null;
+        const worldName = await invoke('gui_create_world', { savePath: savePath, worldName: requestedName });
+        if (!worldName) return;
+        request.selectedWorld = worldName;
+        if (selectedWorldFormat === request.worldFormat && !isOneWorldEnabled()) {
+          worldPath = worldName;
+          // Used up: the world after this one gets the default name again
+          // unless it is named too.
+          if (requestedName && pendingWorldName() === requestedName) customWorldName = "";
+          setWorldNameLabel(basenameFromPath(worldName));
+        }
+      } catch (error) {
+        handleWorldSelectionError(error);
+        return;
+      }
+    }
 
+    // Clear any existing world preview since we're generating a new one.
+    // A One World keeps its areas on the map; the new one joins them at the end.
+    if (!oneWorld && !prewarm) notifyWorldChanged();
+    if (oneWorld) setWorldNameLabel(oneWorldFolderName());
+
+    // Consent can be withdrawn while the folder is being created.
+    request.telemetryConsent = window.getTelemetryConsent?.() === true;
+    await invoke("gui_start_generation", request);
     console.log("Generation process started.");
-    setEtaSignageExpected(settings.signage !== "none" && getEffectiveWorldFormat() === "java");
+    setEtaSignageExpected(settings.signage !== "none" && request.worldFormat === "java");
     resetEta();
     started = true;
   } catch (error) {

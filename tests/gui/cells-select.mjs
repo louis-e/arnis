@@ -74,6 +74,18 @@ const call = async (command, args) => (sent.push([command, args]), { removed: [3
 let after = 0;
 await cellAction('remove', [9, 3, 3], { call, ask: async () => false, live: false, world: () => 'W', job: () => 'J', after: () => after++ });
 assert.deepStrictEqual(sent, [], 'no hold, no call');
+for (const action of ['remove', 'rebuild']) {
+  for (const change of ['world', 'job']) {
+    const target = { world: 'W', job: 'J' };
+    await cellAction(action, [4], {
+      call, ask: async () => { target[change] = 'Other'; return true; }, live: false,
+      world: () => target.world, job: () => target.job, runs: () => true,
+    });
+    assert.deepStrictEqual(sent, [], `a different ${change} during the hold cancels ${action}`);
+  }
+}
+await cellAction('pause', [4], { call, live: false });
+assert.deepStrictEqual(sent, [], 'a late live action never falls through to Remove');
 const ask = async (action, list) => (assert.deepStrictEqual([action, list], ['remove', [3, 9]]), true);
 await cellAction('remove', [9, 3, 3], { call, ask, live: false, world: () => 'W', job: () => 'J', after: () => after++ });
 assert.deepStrictEqual(sent, [['gui_cells_remove', { worldPath: 'W', cells: [3, 9], job: 'J', redrawLods: true }]], 'the job the cells belong to goes with them, and the LODs are redrawn');

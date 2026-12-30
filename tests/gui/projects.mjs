@@ -38,9 +38,12 @@ running = false;
 await refresh();
 
 await btn(rows[1], 'Open').listeners.click();
+assert.equal(opened.length, 0, 'a stale card cannot open a world after a refresh');
+const current = document.getElementById('projects-list').children;
+await btn(current[1], 'Open').listeners.click();
 assert.strictEqual(store.get('arnis-one-world-name'), 'Paris');
 assert.deepStrictEqual(opened.at(-1), ['Paris', false]);
-await btn(rows[0], 'Expand').listeners.click();
+await btn(current[0], 'Expand').listeners.click();
 assert.deepStrictEqual(opened.at(-1), ['Arnis One World', true], 'Expand opens then expands');
 
 let ok = false;
@@ -53,6 +56,7 @@ assert.ok(!btn(first, 'Delete').disabled, 'a world can still be deleted');
 // Delete: two presses (arm, confirm) move the world to the trash; a refusal shows in its row.
 const asked = [];
 const gone = [];
+let root = 's';
 let refuse = 'The world is in use; close it in Minecraft or wait for the run.';
 const del = initProjects({
   invoke: async (cmd, args) => {
@@ -60,11 +64,26 @@ const del = initProjects({
     asked.push(args);
     if (refuse) throw refuse;
   },
-  savePath: () => 's', scale: () => 1, open: async () => {}, trashed: (n) => gone.push(n),
+  savePath: () => root, scale: () => 1, open: async () => {}, busy: () => running, trashed: (n) => gone.push(n),
 });
 await del();
 const paris = () => document.getElementById('projects-list').children[1];
 const press = async () => { await btn(paris(), 'Delete').listeners.click({ detail: 0 }); await new Promise((r) => setTimeout(r, 0)); };
+await press();
+root = 'other';
+await press();
+assert.deepStrictEqual(asked, [], 'changing the folder mid-hold cannot trash another Paris');
+root = 's';
+await press();
+running = true;
+await press();
+assert.deepStrictEqual(asked, [], 'a run started during confirmation');
+running = false;
+const staleDelete = btn(paris(), 'Delete');
+await press();
+await del();
+staleDelete.listeners.click({ detail: 0 });
+assert.deepStrictEqual(asked, [], 'a hold finishing on a replaced row is ignored');
 await press();
 assert.strictEqual(asked.length, 0, 'one press only arms it');
 await press();
@@ -141,6 +160,15 @@ await newBtn.listeners.click();
 listEl.children[0].children[1].children[1].listeners.click();
 assert.ok(!isCard(listEl.children[0]), 'so does Cancel');
 assert.strictEqual(made.length, 1, 'neither makes a world');
+await newBtn.listeners.click();
+const pendingCard = listEl.children[0];
+pendingCard.children[0].value = 'Stale';
+const pending = pendingCard.children[1].children[0].listeners.click();
+save = 'another folder';
+await pending;
+assert.deepStrictEqual(made, ['Tokyo'], 'a name checked in the previous folder cannot become the target');
+assert.equal(store.get('arnis-one-world-name'), 'Tokyo');
+save = 's';
 await newBtn.listeners.click();
 busyNow = true;
 await fresh();

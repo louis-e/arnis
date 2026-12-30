@@ -41,7 +41,7 @@ pub fn retain_for_mode(
 
 /// Whether `retain_for_mode` keeps the element.
 pub fn kept_for_mode(element: &ProcessedElement, mode: GenerationMode, buildings: bool) -> bool {
-    (buildings || !is_building_element(element))
+    (buildings || !is_building_element(element.kind(), element.tags()))
         && match mode {
             GenerationMode::TerrainOnly => is_terrain_feature(element),
             GenerationMode::Blueprint => is_blueprint_feature(element),
@@ -117,16 +117,15 @@ fn is_blueprint_feature(element: &ProcessedElement) -> bool {
     .any(|k| tags.contains_key(*k))
 }
 
-/// What `--no-buildings` leaves out: building ways and relations, and their doors and entrances.
-fn is_building_element(element: &ProcessedElement) -> bool {
-    let tags = element.tags();
-    match element {
-        ProcessedElement::Node(_) => tags.contains_key("door") || tags.contains_key("entrance"),
-        _ => {
-            tags.contains_key("building")
-                || tags.contains_key("building:part")
-                || tag(tags, "type") == Some("building")
-        }
+/// What `--no-buildings` leaves out of both the height fit and the parsed map.
+/// Even a building mapped as a single point can place a full Wikidata model.
+pub(crate) fn is_building_element(kind: &str, tags: &HashMap<String, String>) -> bool {
+    if tags.contains_key("building") || tags.contains_key("building:part") {
+        return true;
+    }
+    match kind {
+        "node" => tags.contains_key("door") || tags.contains_key("entrance"),
+        _ => tag(tags, "type") == Some("building"),
     }
 }
 
@@ -210,6 +209,8 @@ mod tests {
             way(&[("building:part", "yes")]),
             relation(&[("type", "building")]),
             relation(&[("type", "multipolygon"), ("building", "house")]),
+            node(&[("building", "house")]),
+            node(&[("building:part", "yes")]),
             node(&[("entrance", "main")]),
             node(&[("door", "hinged")]),
             way(&[("highway", "residential")]),
@@ -222,7 +223,7 @@ mod tests {
         let mut kept = all.clone();
         retain_for_mode(&mut kept, GenerationMode::GeoTerrain, false);
         let kept: Vec<_> = kept.iter().map(|e| e.tags().clone()).collect();
-        let want: Vec<_> = all[6..].iter().map(|e| e.tags().clone()).collect();
+        let want: Vec<_> = all[8..].iter().map(|e| e.tags().clone()).collect();
         assert_eq!(kept, want);
         let mut every = all.clone();
         retain_for_mode(&mut every, GenerationMode::GeoTerrain, true);
