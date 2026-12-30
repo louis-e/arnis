@@ -200,11 +200,11 @@ impl DecalRegistry {
     /// Assigns ids to `keys` in their sorted order.
     #[cfg(test)]
     pub fn from_keys(keys: BTreeSet<DecalKey>) -> Self {
-        Self::from_keys_starting_at(keys, Self::FIRST_ID)
+        Self::from_keys_starting_at(keys, Self::FIRST_ID).unwrap()
     }
 
     /// For a world that already holds maps.
-    pub fn from_keys_starting_at(keys: BTreeSet<DecalKey>, first_id: i32) -> Self {
+    pub fn from_keys_starting_at(keys: BTreeSet<DecalKey>, first_id: i32) -> Result<Self, String> {
         let mut reg = DecalRegistry {
             entries: HashMap::with_capacity(keys.len()),
             ordered: Vec::with_capacity(keys.len()),
@@ -221,10 +221,13 @@ impl DecalRegistry {
                     rows,
                 },
             );
-            reg.next_id += (cols * rows) as i32;
+            reg.next_id = reg
+                .next_id
+                .checked_add((cols * rows) as i32)
+                .ok_or(crate::map_item::NO_MAP_IDS)?;
             reg.ordered.push(key);
         }
-        reg
+        Ok(reg)
     }
 
     pub fn get(&self, key: &DecalKey) -> Option<DecalEntry> {
@@ -292,6 +295,17 @@ mod tests {
         assert_eq!(poster.tile_id(2, 1), first + 3 + 5);
         assert_eq!(reg.max_id(), first + 8);
         assert_eq!(reg.tile_count(), 9);
+    }
+
+    #[test]
+    fn a_multi_tile_decal_must_fit_the_remaining_ids() {
+        let keys = BTreeSet::from([DecalKey::Poster(0)]);
+        let fits = DecalRegistry::from_keys_starting_at(keys.clone(), i32::MAX - 6).unwrap();
+        assert_eq!(fits.max_id(), i32::MAX - 1);
+        assert_eq!(
+            DecalRegistry::from_keys_starting_at(keys, i32::MAX - 5).unwrap_err(),
+            crate::map_item::NO_MAP_IDS
+        );
     }
 
     #[test]
