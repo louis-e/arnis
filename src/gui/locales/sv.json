@@ -305,6 +305,8 @@
   "moving_vehicles": "Rörliga fordon",
   "moving_vehicles_desc": "Bilar, tåg, fartyg och flygplan på dina gator, spår, vatten och flygplatser.",
   "pedestrians": "Fotgängare",
+  "from_orbit": "Från omloppsbana",
+  "from_orbit_desc": "Flyg från rymden till startplatsen första gången du går in i världen. Hämtar satellitbilder från EOX i onlineläge. Enspelarläge, Java 26.4.1+",
   "rides": "Liftar och åkattraktioner",
   "rides_desc": "Högerklicka för att åka med. Smyg för att kliva av. Java 1.21.4+",
   "police_chase": "Polisjakt",

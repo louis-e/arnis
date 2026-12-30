@@ -546,6 +546,12 @@ pub struct Args {
     #[arg(long)]
     pub rides: bool,
 
+    /// Fly from Earth to spawn on first join (single-player Java 26.4.1+).
+    /// Requests satellite imagery around spawn from EOX unless offline.
+    /// Sneak to skip. Use /function arnis:replay to fly again.
+    #[arg(long)]
+    pub from_orbit: bool,
+
     #[command(flatten)]
     pub live: LiveArgs,
 
@@ -1785,6 +1791,7 @@ pub fn apply_body_defaults(args: &mut Args) {
     args.police_chase = false;
     args.pedestrians = false;
     args.rides = false;
+    args.from_orbit = false;
     // Nothing lives there, and the one barren biome would still spawn zombies.
     args.mob_spawning = MobSpawning::Off;
     // Airless bodies look right at night. Only a default: comparing against the
@@ -1997,6 +2004,7 @@ pub fn validate_args(args: &Args) -> Result<(), String> {
         (args.police_chase, "--police-chase"),
         (args.pedestrians, "--pedestrians"),
         (args.rides, "--rides"),
+        (args.from_orbit, "--from-orbit"),
     ];
     if !args.java() {
         // Bedrock runs the vehicles and the chase from an add-on of its own.
@@ -2021,6 +2029,9 @@ pub fn validate_args(args: &Args) -> Result<(), String> {
         return Err(
             "--police-chase needs --moving-vehicles, whose cars it chases you in.".to_string(),
         );
+    }
+    if args.from_orbit && (!args.body.is_earth() || !args.mc_version.item_models()) {
+        return Err("--from-orbit requires Earth and the default Java target. Play in Java 26.4.1 or later.".into());
     }
     if args.rides && !args.mc_version.item_models() {
         return Err(
@@ -2584,6 +2595,17 @@ mod tests {
         let walkers = validate_args(&parse(&["--bedrock", "--pedestrians"])).unwrap_err();
         assert!(walkers.contains("--pedestrians"), "{walkers}");
         assert!(validate_args(&parse(&["--pedestrians", "--moving-vehicles"])).is_ok());
+        assert!(validate_args(&parse(&["--from-orbit"])).is_ok());
+        for flags in [
+            &["--bedrock", "--from-orbit"][..],
+            &["--one-world", "--from-orbit"],
+            &["--mc-version", "1.21.1", "--from-orbit"],
+            &["--mc-version", "1.20.1", "--from-orbit"],
+        ] {
+            assert!(validate_args(&parse(flags))
+                .unwrap_err()
+                .contains("--from-orbit"));
+        }
         assert!(validate_args(&parse(&["--rides"])).is_ok());
         for args in [
             &["--bedrock", "--rides"][..],

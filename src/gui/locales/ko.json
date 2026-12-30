@@ -305,6 +305,8 @@
   "moving_vehicles": "움직이는 탈것",
   "moving_vehicles_desc": "거리와 선로, 물 위, 공항을 오가는 자동차, 기차, 배, 비행기.",
   "pedestrians": "보행자",
+  "from_orbit": "궤도에서",
+  "from_orbit_desc": "처음 입장할 때 우주에서 생성 지점까지 날아갑니다. 온라인 상태에서는 EOX에서 위성 이미지를 가져옵니다. Java 26.4.1 이상 싱글플레이",
   "rides": "리프트 및 놀이기구",
   "rides_desc": "우클릭으로 타고 웅크리기로 내립니다. Java 1.21.4+",
   "police_chase": "경찰 추격",

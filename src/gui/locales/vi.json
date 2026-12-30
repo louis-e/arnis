@@ -305,6 +305,8 @@
   "moving_vehicles": "Xe cộ di chuyển",
   "moving_vehicles_desc": "Ô tô, tàu hỏa, tàu thủy và máy bay chạy trên đường phố, đường ray, mặt nước và sân bay của bạn.",
   "pedestrians": "Người đi bộ",
+  "from_orbit": "Từ quỹ đạo",
+  "from_orbit_desc": "Bay từ không gian đến điểm xuất hiện khi vào thế giới lần đầu. Tải ảnh vệ tinh từ EOX khi trực tuyến. Chơi đơn, Java 26.4.1+",
   "rides": "Cáp treo và trò chơi",
   "rides_desc": "Nhấp chuột phải để lên, cúi người để xuống. Java 1.21.4+",
   "police_chase": "Cảnh sát truy đuổi",

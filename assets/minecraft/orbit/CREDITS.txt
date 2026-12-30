@@ -1,0 +1,18 @@
+Arnis • From Orbit
+https://github.com/louis-e/arnis
+
+Earth • NASA Earth Observatory, Blue Marble Next Generation, July 2004
+https://science.nasa.gov/earth/earth-observatory/blue-marble-next-generation/base-map/
+Cloud cover • NASA Earth Observatory, Reto Stöckli, Robert Simmon, NASA Goddard Space Flight Center
+https://science.nasa.gov/earth/earth-observatory/the-blue-marble-true-color-global-imagery-at-1km-resolution/
+Star field • NASA Scientific Visualization Studio, Ernie Wright, Deep Star Maps 2020
+https://svs.gsfc.nasa.gov/4851/
+Night lights • Arnis globe texture, NASA
+
+Regional imagery, where available
+Sentinel-2 cloudless by EOX IT Services GmbH (Contains modified Copernicus Sentinel data 2016)
+https://maps.eox.at/ • https://s2maps.eu/ • CC BY 4.0 https://creativecommons.org/licenses/by/4.0/
+Reprojected and colour graded with lighting, cloud cover and the generated world surface.
+
+World geometry © OpenStreetMap contributors, ODbL
+https://www.openstreetmap.org/copyright

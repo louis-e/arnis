@@ -305,6 +305,8 @@
   "moving_vehicles": "行驶的交通工具",
   "moving_vehicles_desc": "在你的街道、轨道、水面和机场上运行的汽车、火车、船只和飞机。",
   "pedestrians": "行人",
+  "from_orbit": "从轨道降落",
+  "from_orbit_desc": "首次进入世界时，从太空飞向出生点。联网时会从 EOX 下载卫星图像。Java 26.4.1 及以上版本单人游戏",
   "rides": "缆车和游乐设施",
   "rides_desc": "右键乘坐，潜行下车。 Java 1.21.4+",
   "police_chase": "警察追捕",

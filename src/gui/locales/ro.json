@@ -305,6 +305,8 @@
   "moving_vehicles": "Vehicule în mișcare",
   "moving_vehicles_desc": "Mașini, trenuri, nave și avioane pe străzile, șinele, apele și aeroporturile tale.",
   "pedestrians": "Pietoni",
+  "from_orbit": "De pe orbită",
+  "from_orbit_desc": "La prima intrare, zbori din spațiu până la punctul de apariție. În modul online, descarcă imagini din satelit de la EOX. Un jucător, Java 26.4.1+",
   "rides": "Instalații pe cablu și atracții",
   "rides_desc": "Clic dreapta pentru a urca. Ghemuiește-te pentru a coborî. Java 1.21.4+",
   "police_chase": "Urmărire polițienească",
