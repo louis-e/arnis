@@ -133,6 +133,7 @@ export class Police {
     st.stars = 0;
     st.lost = 0;
     st.bust = 0;
+    this.ways.delete(player.id);
     player.setDynamicProperty("arnis:heat", 0);
   }
 
@@ -548,7 +549,7 @@ export class Police {
       }
     }
     const v = u.dv ?? 0;
-    const band = 0.025;
+    const band = this.r.speed_band ?? 0.025;
     if (v < want - band) keys.f = true;
     if (v > want + band || (want === 0 && v > 0)) keys.b = true;
     if (turn >= 45 && v > want + band + s.bend) keys.hand = true;
@@ -746,14 +747,18 @@ export class Police {
         this.ways.delete(p.entity.id);
         continue;
       }
-      const seen = units.some((u) => distance(u, p.location) <= R.seen);
-      st.lost = seen ? 0 : st.lost + 1;
+      const nearest = this.visibleDistance(p, units);
+      st.lost = nearest < Infinity ? 0 : st.lost + 1;
       if (st.lost >= R.heat.lost_after) st.heat = Math.max(0, st.heat - R.heat.cool_down);
       const was = st.stars;
       st.stars = this.starsFor(st.heat);
+      // Allow time to respond once at the start of a chase. Reinforcements that cannot
+      // see the player should not keep them wanted indefinitely.
+      if (was === 0 && st.stars > 0) st.lost = 0;
       p.entity.setDynamicProperty("arnis:heat", st.heat);
       if (st.stars > was) this.sound(p.entity, "note.bell", 0.7);
       if (st.stars === 0 && was > 0) {
+        st.lost = 0;
         st.bust = 0;
         this.ways.delete(p.entity.id);
         this.wheel.say(p.entity, "§aYou lost the police");
@@ -761,7 +766,7 @@ export class Police {
         continue;
       }
       if (st.stars === 0) continue;
-      if (this.caught(p, st, units)) continue;
+      if (this.caught(p, st, nearest)) continue;
       this.keepWay(p);
       this.reinforce(p, st, units, players);
       if (!p.driving && !p.riding) this.wheel.say(p.entity, this.starsText(p.entity));
@@ -777,10 +782,22 @@ export class Police {
     }
   }
 
+  /** One check a second for both losing the police and getting caught. A hidden car
+   * cannot arrest the player, even if another car can see them from further away. */
+  visibleDistance(p, units) {
+    let best = Infinity;
+    for (const u of units) {
+      const d = distance(u, p.location);
+      if (d > this.r.seen || d >= best || !this.sight(u, p.location)) continue;
+      best = d;
+      if (best <= this.r.bust[0]) break;
+    }
+    return best;
+  }
+
   /** Standing still by a police car, on foot or in a car; twice as quick close up. */
-  caught(p, st, units) {
+  caught(p, st, d) {
     const [close, far, points] = this.r.bust;
-    const d = Math.min(...units.map((u) => distance(u, p.location)), Infinity);
     const car = p.driving ? p.car : undefined;
     // On foot, how far they went this second: someone running away is not standing still.
     const last = st.at;
@@ -806,12 +823,14 @@ export class Police {
     try {
       if (car) {
         car.e.getComponent("minecraft:rideable")?.ejectRider(player);
-        this.cars.despawn(car);
+        // A race car has no replacement. Without its driver it parks normally.
+        if (!car.race) this.cars.despawn(car);
       }
     } catch (e) {
       warn("taking a car", e);
     }
     this.clear(player);
+    this.wheel.say(player, "");
     this.stateOf(player).grace = this.r.heat.grace;
     let refuge;
     let best = Infinity;
@@ -824,7 +843,7 @@ export class Police {
     }
     try {
       player.onScreenDisplay.setTitle("§c§lBUSTED", {
-        subtitle: `§7${refuge ? refuge[3] : "The police took the car"}`,
+        subtitle: `§7${refuge ? refuge[3] : "Pursuit ended"}`,
         fadeInDuration: 5,
         stayDuration: 50,
         fadeOutDuration: 15,
@@ -875,8 +894,8 @@ export class Police {
         u.dv = this.speeds.start;
         u.steer = 0;
         u.siren = false;
-        // It has a while to find the player before they count as out of sight.
-        st.lost = 0;
+        // The next player in this same second must see the new unit in both limits.
+        units.push(u);
       } catch (e) {
         warn("bringing in a police car", e);
       }

@@ -12,7 +12,7 @@ const rules = {
   race: { top: 2.1, gas: 0.0225, brake: 0.0375, hand: 0.0375, car_grip: 0.045 },
   roll: 0.00075, air: 0.00175, grip: 0.02, car_grip: 0.025, slide: 0.2, knock: 0.1,
   steer_rate: 0.16, steer_back: 0.24, climb: 0.25, gravity: 0.08, hint: 5, kmh: 72,
-  sweep_from: 0.4, sweep_step: 0.95,
+  sweep_from: 0.4, sweep_step: 0.70,
   body: [-1.8, 0, 1.8], body_r: 1, long_body: [-3.6, 0, 3.6], long_body_r: 1.3, person: 0.8,
   full_body: [-1.8, 0, 1.8], full_body_r: 1,
 };
@@ -31,7 +31,8 @@ const makeCar = (dv, long = false) => ({
   x: 0, y: 0, z: 0, yaw: 0, dv, long, id: "car",
   e: { typeId: long ? "arnis:car_bus_red" : "arnis:car_sedan_red", teleport() {}, setProperty() {}, setDynamicProperty() {} },
 });
-const driver = { id: "driver", onScreenDisplay: { setActionBar() {} } };
+const angles = [];
+const driver = { id: "driver", setRotation(angle) { angles.push(angle); }, onScreenDisplay: { setActionBar() {} } };
 const drive = (car, keys = {}) => wheel.driveCar(car, keys, driver, []);
 const near = (a, b) => assert.ok(Math.abs(a - b) < 1e-8, `${a} vs ${b}`);
 
@@ -44,6 +45,7 @@ driver.inputInfo = {
 };
 wheel.tick([{ entity: driver, mount: { id: car.id, isValid: true } }]);
 assert.equal(reads, 1);
+assert.deepEqual(angles, [{ x: 5, y: 0 }], "face the road when boarding moving traffic");
 near(car.steer, -0.16);
 assert.ok(car.yaw < 0 && car.z > 0);
 assert.equal(samples, 5); // two axles and three bumper probes
@@ -77,7 +79,9 @@ for (const long of [false, true]) {
     c.steer = 1;
     samples = 0;
     drive(c, { r: true });
-    assert.equal(samples, Math.abs(speed) > 0.4 ? 9 : 5);
+    // At 1:1 only the bus needs another pair of block probes per row.
+    const rows = Math.abs(speed) > 0.4 ? 2 : 1;
+    assert.equal(samples, 1 + rows * (long ? 6 : 4));
     assert.ok(c.yaw * speed < 0);
     const yaw = c.yaw + Math.sign(speed) * (360 - 179.99);
     const radius = c.dv / (yaw * Math.PI / 180);
@@ -110,6 +114,58 @@ for (let i = 0; i < 20; i++) {
 }
 wheel.ground = originalGround;
 wheel.rules = rules;
+
+// A narrow post can fall between a wide bumper's centre and corners, even
+// though its z-column is sampled. Check both ends, including negative x.
+for (const direction of [1, -1]) {
+  for (const x of [-2, -1, 0, 1, 2, 3]) {
+    const c = makeCar(direction * 0.5);
+    c.kind = kinds.sedan.map(v => v * 3);
+    c.x = 0.5;
+    const z = direction > 0 ? 6 : -7;
+    wheel.ground = at => Math.floor(at.x) === x && Math.floor(at.z) === z ? undefined : 0;
+    drive(c);
+    assert.equal(c.hit, x === 3 ? 0 : 1);
+  }
+}
+// A diagonal pass at the usual scale, centred over a post between corner
+// and middle, halfway along the first half-tick.
+const diagonal = makeCar(1.35, true);
+diagonal.yaw = 45;
+const [length, width] = kinds.bus;
+diagonal.x = 0.5 + (length + diagonal.dv / 4 + width / 2) * Math.SQRT1_2;
+diagonal.z = 0.5 - (length + diagonal.dv / 4 - width / 2) * Math.SQRT1_2;
+wheel.ground = at => Math.floor(at.x) === 0 && Math.floor(at.z) === 0 ? undefined : 0;
+drive(diagonal, { f: true });
+assert.equal(diagonal.hit, 1);
+// A faster 3:1 car can pass a diagonal post between two successive rows
+// even when neither the lateral nor longitudinal spacing exceeds a block.
+const fast = makeCar(1.8);
+fast.kind = kinds.sedan.map(v => v * 3);
+fast.yaw = 45;
+fast.x = 6.464445699308529;
+fast.z = -4.2270088322320705;
+wheel.rules = { ...rules, top: fast.dv };
+drive(fast, { f: true });
+assert.equal(fast.hit, 1);
+wheel.rules = rules;
+wheel.ground = originalGround;
+
+// Pitch can change after the centre has stopped moving. Finish the tilt
+// without reindexing at a standstill or sending updates indefinitely.
+const slope = makeCar(0);
+const sent = [];
+let reindexed = 0;
+slope.e.teleport = (_, { rotation }) => sent.push(rotation.x);
+const settling = new Wheel(dim, { ...cars, reindex() { reindexed++; } }, { rules, kinds });
+settling.ground = at => at.z > 0 ? 0.5 : 0;
+for (let i = 0; i < 30; i++) settling.driveCar(slope, {}, driver, []);
+assert.equal(reindexed, 1);
+assert.ok(sent.length > 1 && sent.length < 25);
+near(sent.at(-1), -Math.atan2(0.5, 2 * kinds.sedan[2]) * 180 / Math.PI);
+settling.ground = () => 0;
+for (let i = 0; i < 30; i++) settling.driveCar(slope, {}, driver, []);
+near(sent.at(-1), 0);
 
 // Changing cars on the same tick cannot carry the racing tune into traffic.
 for (const name of ["formula", "gt"]) {

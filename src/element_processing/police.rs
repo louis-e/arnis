@@ -3,7 +3,7 @@
 //! from the roads around them with their lights flashing and sirens on, follow the lanes
 //! towards them and drive straight at them once close, and the traffic pulls over to let
 //! them by. Standing still next to a police car for a few seconds is getting caught: the car
-//! is taken and the player is brought to the nearest police station on the map, or the town
+//! is taken (a race car stays parked) and the player is brought to a police station, the town
 //! hall or the spawn where it has none. Out of their sight for a while, the stars go.
 //!
 //! The police drive with the same physics as players (`driving.rs`); this decides what they
@@ -66,6 +66,8 @@ const NEAR_MPS: f64 = 7.0;
 const CREEP_MPS: f64 = 3.5;
 const PATROL_MPS: f64 = 12.0;
 const NEW_UNIT_MPS: f64 = 10.0;
+/// Coast within this much of the target speed, in metres a second.
+const SPEED_BAND_MPS: f64 = 0.5;
 /// A police car looks this many blocks ahead along the lane, and a block more for every
 /// metre a second it goes, so it turns in and slows for a bend in time.
 const LOOK_BLOCKS: i32 = 6;
@@ -446,7 +448,7 @@ pub fn pack_files(setup: &Setup) -> Vec<(String, String)> {
         near = sp(NEAR_MPS),
         creep = sp(CREEP_MPS),
         patrol = sp(PATROL_MPS),
-        band = sp(0.5).max(1),
+        band = sp(SPEED_BAND_MPS).max(1),
         look = sp(LOOK_PER_MPS).max(1),
         miss = sp(NEAR_MISS_MPS),
         bust = sp(BUST_MPS),
@@ -1617,11 +1619,15 @@ pub fn pack_files(setup: &Setup) -> Vec<(String, String)> {
              execute if score @s arnis.deaths matches 1.. run function arnis:cars/police/clear\n\
              execute if entity @s[gamemode=spectator] if score @s arnis.heat matches 1.. run function arnis:cars/police/clear\n\
              execute unless score @s arnis.heat matches 1.. run return run function arnis:cars/police/calm\n\
-             execute if entity @e[type=marker,tag=arnis.police,distance=..{SEEN}] run scoreboard players set @s arnis.lost 0\n\
-             execute unless entity @e[type=marker,tag=arnis.police,distance=..{SEEN}] run scoreboard players add @s arnis.lost 1\n\
+             # The nearest police car with a clear view determines both pursuit and arrest.\n\
+             scoreboard players set #pview arnis.car 0\n\
+             execute at @e[type=marker,tag=arnis.police,distance=..{SEEN},sort=nearest,limit={UNITS_ALL}] run function arnis:cars/police/observe\n\
+             execute if score #pview arnis.car matches 1.. run scoreboard players set @s arnis.lost 0\n\
+             execute if score #pview arnis.car matches 0 run scoreboard players add @s arnis.lost 1\n\
              execute if score @s arnis.lost matches {LOST_AFTER}.. run scoreboard players remove @s arnis.heat {COOL_DOWN}\n\
              scoreboard players operation @s arnis.heat > #zero arnis.car\n\
              scoreboard players operation @s arnis.heat < #heat_max arnis.car\n\
+             scoreboard players set #was arnis.car 0\n\
              scoreboard players operation #was arnis.car = @s arnis.wanted\n\
              function arnis:cars/police/stars\n\
              execute if score @s arnis.wanted > #was arnis.car run function arnis:cars/police/more\n\
@@ -1633,6 +1639,29 @@ pub fn pack_files(setup: &Setup) -> Vec<(String, String)> {
              execute if score @s arnis.wanted matches 1.. if dimension minecraft:overworld run function arnis:cars/police/way\n\
              execute if score @s arnis.wanted matches 1.. unless entity @s[tag=arnis.driving] unless entity @s[tag=arnis.riding] run function arnis:cars/police/hud\n"
         ),
+    ));
+    // Keep the cheaper per-tick steering probes separate. Once a second, check a full
+    // block at a time so a single wall between the car and player cannot be skipped.
+    // 'at' keeps the player as @s, including in multiplayer.
+    out.push(f(
+        "observe",
+        format!(
+            "# A nearer unit already saw this player. 1 = in sight, 2 = in reach, 3 = close.\n\
+             execute if score #pview arnis.car matches 1.. run return 0\n\
+             scoreboard players set #prange arnis.car 1\n\
+             execute if entity @s[distance=..{BUST_FAR}] run scoreboard players set #prange arnis.car 2\n\
+             execute if entity @s[distance=..{BUST_CLOSE}] run scoreboard players set #prange arnis.car 3\n\
+             scoreboard players set #psteps arnis.car {SEEN}\n\
+             execute facing entity @s feet positioned ~ ~1 ~ run function arnis:cars/police/observe_step\n"
+        ),
+    ));
+    out.push(f(
+        "observe_step",
+        "# Trace one block above both sets of feet. A blocked or exhausted ray sees nothing.\n\
+         execute unless block ~ ~ ~ #arnis:car_pass run return 0\n\
+         execute positioned ~ ~-1 ~ if entity @s[distance=..1] run return run scoreboard players operation #pview arnis.car = #prange arnis.car\n\
+         scoreboard players remove #psteps arnis.car 1\n\
+         execute if score #psteps arnis.car matches 1.. positioned ^ ^ ^1 run function arnis:cars/police/observe_step\n",
     ));
     let mut stars = String::from("scoreboard players set @s arnis.wanted 0\n");
     for (k, heat) in STARS.iter().enumerate() {
@@ -1658,7 +1687,9 @@ pub fn pack_files(setup: &Setup) -> Vec<(String, String)> {
     ));
     out.push(f(
         "more",
-        "playsound minecraft:block.note_block.bell player @s ~ ~ ~ 0.7 0.71\n\
+        "# Allow time to respond once at the start of a chase, not for each replacement unit.\n\
+         execute if score #was arnis.car matches 0 run scoreboard players set @s arnis.lost 0\n\
+         playsound minecraft:block.note_block.bell player @s ~ ~ ~ 0.7 0.71\n\
          playsound minecraft:block.note_block.bell player @s ~ ~ ~ 0.7 0.53\n",
     ));
     out.push(f(
@@ -1672,13 +1703,13 @@ pub fn pack_files(setup: &Setup) -> Vec<(String, String)> {
         "caught",
         format!(
             "# Standing still by a police car, on foot or in a car: twice as quick close up.\n\
-             execute unless entity @e[type=marker,tag=arnis.police,distance=..{BUST_FAR}] run return run scoreboard players set @s arnis.bust 0\n\
+             execute unless score #pview arnis.car matches 2.. run return run scoreboard players set @s arnis.bust 0\n\
              scoreboard players set #ms arnis.car 0\n\
              execute if entity @s[tag=arnis.driving] run function arnis:cars/police/my_speed\n\
              execute if score #ms arnis.car > #w_bust arnis.car run return run scoreboard players set @s arnis.bust 0\n\
              execute unless entity @s[tag=arnis.driving] if score #foot arnis.car > #w_bust_foot arnis.car run return run scoreboard players set @s arnis.bust 0\n\
              scoreboard players add @s arnis.bust 1\n\
-             execute if entity @e[type=marker,tag=arnis.police,distance=..{BUST_CLOSE}] run scoreboard players add @s arnis.bust 1\n\
+             execute if score #pview arnis.car matches 3 run scoreboard players add @s arnis.bust 1\n\
              execute if score @s arnis.bust matches {BUST_POINTS}.. run return run function arnis:cars/police/busted\n\
              playsound minecraft:block.note_block.bass player @s ~ ~ ~ 0.9 0.6\n"
         ),
@@ -1714,13 +1745,15 @@ pub fn pack_files(setup: &Setup) -> Vec<(String, String)> {
         "busted",
         format!(
             "# Caught: the car is taken, and the player is brought away.\n\
+             # Race cars cannot respawn. Dismounting lets the driving loop park them normally.\n\
+             title @s actionbar \"\"\n\
              title @s times 5 50 15\n\
              title @s title {{\"text\":\"BUSTED\",\"color\":\"red\",\"bold\":true}}\n\
              playsound minecraft:block.iron_door.close player @s ~ ~ ~ 1 0.8\n\
              effect give @s minecraft:blindness 2 0 true\n\
              scoreboard players operation #id arnis.car = @s arnis.car\n\
              ride @s dismount\n\
-             execute if entity @s[tag=arnis.driving] as @e[type=marker,tag=arnis.car.driven,tag=!arnis.police,distance=..14] if score @s arnis.car = #id arnis.car at @s run function arnis:cars/despawn\n\
+             execute if entity @s[tag=arnis.driving] as @e[type=marker,tag=arnis.car.driven,tag=!arnis.police,tag=!arnis.car.race,distance=..14] if score @s arnis.car = #id arnis.car at @s run function arnis:cars/despawn\n\
              tag @s remove arnis.driving\n\
              tag @s remove arnis.riding\n\
              scoreboard players reset @s arnis.car\n\
@@ -1854,8 +1887,6 @@ pub fn pack_files(setup: &Setup) -> Vec<(String, String)> {
              $execute as @e[type=marker,tag=arnis.police.new] at @s facing $(nx) ~ $(nz) run tp @s ~ ~ ~ ~ 0\n\
              function arnis:cars/police/body with storage arnis:police sp\n\
              execute as @e[type=marker,tag=arnis.police.new] at @s run function arnis:cars/police/fit\n\
-             # It has a while to find the player before they count as out of sight.\n\
-             scoreboard players set @a[tag=arnis.pwant] arnis.lost 0\n\
              scoreboard players set #psp arnis.car 1\n",
             geometry = setup.geometry,
         ),
@@ -2029,7 +2060,7 @@ pub fn bedrock_rules(
     let said = |which: &Refuge| match which {
         Refuge::Station => "Brought to the police station",
         Refuge::TownHall => "Brought to the town hall",
-        Refuge::Spawn => "Let go with a warning",
+        Refuge::Spawn => "Back at spawn",
     };
     serde_json::json!({
         "kind": kind,
@@ -2064,6 +2095,7 @@ pub fn bedrock_rules(
         },
         "look": [LOOK_BLOCKS, LOOK_PER_MPS * 20.0 / s],
         "wheel_rate": f64::from(WHEEL_RATE) / 100.0,
+        "speed_band": v(SPEED_BAND_MPS),
         "bust": [BUST_CLOSE, BUST_FAR, BUST_POINTS],
         "bust_speed": v(BUST_MPS),
         "pull_over": {
@@ -2111,7 +2143,7 @@ fn refuge_function(refuges: &[([f64; 3], Refuge)]) -> String {
     if refuges.is_empty() {
         out.push_str(
             "# Nowhere to bring the player: they are let go where they were caught.\n\
-             title @s subtitle {\"text\":\"The police took the car\",\"color\":\"gray\"}\n",
+             title @s subtitle {\"text\":\"Pursuit ended\",\"color\":\"gray\"}\n",
         );
         return out;
     }
@@ -2120,7 +2152,7 @@ fn refuge_function(refuges: &[([f64; 3], Refuge)]) -> String {
             let said = match which {
                 Refuge::Station => "Brought to the police station",
                 Refuge::TownHall => "Brought to the town hall",
-                Refuge::Spawn => "Let go with a warning",
+                Refuge::Spawn => "Back at spawn",
             };
             let _ = writeln!(
                 out,
@@ -2293,6 +2325,48 @@ mod tests {
         }
         // A police car outruns a car a player drives, a little.
         assert!((27.0..35.0).contains(&TOP_MPS));
+    }
+
+    #[test]
+    fn observed_range_is_bounded_and_only_a_visible_car_can_arrest() {
+        let files = files(Vec::new());
+        let file =
+            |name: &str| &files[&format!("data/arnis/function/cars/police/{name}.mcfunction")];
+        assert!(file("player").contains(&format!(
+            "at @e[type=marker,tag=arnis.police,distance=..{SEEN},sort=nearest,limit={UNITS_ALL}] run function arnis:cars/police/observe"
+        )));
+        assert!(file("observe").contains(&format!("#psteps arnis.car {SEEN}")));
+        let step = file("observe_step");
+        assert!(
+            step.find("unless block ~ ~ ~ #arnis:car_pass").unwrap()
+                < step.find("#pview arnis.car = #prange").unwrap()
+        );
+        assert!(step.contains("remove #psteps arnis.car 1"));
+        assert!(step.contains("if score #psteps arnis.car matches 1.. positioned ^ ^ ^1"));
+        assert!(file("caught").contains("unless score #pview arnis.car matches 2.."));
+        assert!(file("caught").contains("if score #pview arnis.car matches 3"));
+        assert!(!file("spawn_at").contains("arnis.lost"));
+        let busted = file("busted");
+        assert!(busted.contains("ride @s dismount"));
+        assert!(busted.contains("title @s actionbar \"\""));
+        assert!(busted
+            .lines()
+            .find(|l| l.contains("cars/despawn"))
+            .unwrap()
+            .contains("tag=!arnis.car.race"));
+    }
+
+    #[test]
+    fn the_pursuit_speed_band_scales_with_the_world() {
+        for scale in [0.05, 0.1, 1.0, 3.0] {
+            let rules = bedrock_rules(scale, serde_json::Value::Null, &[], &Roads::default());
+            let band = rules["speed_band"].as_f64().unwrap();
+            assert!(band > 0.0 && band < rules["speeds"]["creep"].as_f64().unwrap());
+            assert_eq!(
+                (band * 10_000.0).round() as i32,
+                speed(SPEED_BAND_MPS, scale)
+            );
+        }
     }
 
     #[test]
