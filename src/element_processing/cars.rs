@@ -96,6 +96,9 @@ const ACCEL_MPS2: f64 = 2.5;
 const LOOK: [(f64, f64, u8); 4] = [(3.0, 1.7, 3), (6.0, 1.7, 3), (10.0, 2.0, 2), (14.5, 2.5, 1)];
 /// How much further than a car's a bus or truck reaches ahead of and behind its middle.
 const LONG_EXTRA: f64 = 2.7;
+/// Traffic checks its lane at the front bumper and at the axles when the
+/// surface is gone. As with queues, cars and buses have different reaches.
+const TRAFFIC_LENGTHS: [f64; 2] = [Kind::Sedan.size_m().0, Kind::Bus.size_m().0];
 /// Right in front of a car, closer than the look ahead starts: how far ahead and how far
 /// round. The car's own middle is outside it.
 const CLOSE_AHEAD: (f64, f64) = (0.7, 0.65);
@@ -1493,11 +1496,58 @@ impl CarNetwork {
         out
     }
 
+    /// Where traffic checks the actual blocks, even when the map says the road continues.
+    fn road_checks(&self) -> Vec<(String, String)> {
+        let k = self.size;
+        // Front of the car after this step, in the same thousandths as its speed.
+        let mut road =
+            String::from("scoreboard players operation #scan arnis.car = #c arnis.car\n");
+        let mut support = String::new();
+        let gap = "if block ~ ~-0.1 ~ #arnis:car_pass if block ~ ~-1.1 ~ #arnis:car_pass if block ~ ~-2.1 ~ #arnis:car_pass";
+        for (tag, length) in ["!arnis.car.long", "arnis.car.long"]
+            .into_iter()
+            .zip(TRAFFIC_LENGTHS)
+        {
+            let axle = 0.3 * length * k;
+            let _ = writeln!(
+                road,
+                "execute if entity @s[tag={tag}] run scoreboard players add #scan arnis.car {}",
+                (length * k * 500.0).round() as i32
+            );
+            let _ = writeln!(
+                support,
+                "execute if entity @s[tag={tag}] rotated as @s positioned ^ ^ ^{axle:.2} {gap} positioned ^ ^ ^-{back:.2} {gap} run tag @s add arnis.car.fallen",
+                back = 2.0 * axle
+            );
+        }
+        road.push_str(
+            "execute store result entity @s data.probe double 0.001 run scoreboard players get #scan arnis.car\n\
+             function arnis:cars/probe with entity @s data\n",
+        );
+        support.push_str(
+            "execute unless entity @s[tag=arnis.car.fallen] run return 0\n\
+             tag @s add arnis.car.still\n\
+             tag @s remove arnis.car.gate\n\
+             tag @s remove arnis.car.held\n\
+             tag @s remove arnis.car.cross\n\
+             data modify entity @s data merge value {c:0,q:0}\n\
+             scoreboard players set #b arnis.car 1\n\
+             function arnis:cars/brake_switch\n",
+        );
+        vec![
+            ("data/arnis/function/cars/look/road.mcfunction".into(), road),
+            (
+                "data/arnis/function/cars/look/support.mcfunction".into(),
+                support,
+            ),
+        ]
+    }
+
     /// The pack functions that depend on the size of the cars: what a driver checks ahead.
     pub fn look_functions(&self, walkers: bool) -> Vec<(String, String)> {
         let k = self.size;
         let d = |m: f64| format!("{:.2}", m * k);
-        let mut out = Vec::new();
+        let mut out = self.road_checks();
         let mut dispatch = format!(
             "# Right in front, closer than the look ahead below starts: wait. Two on one spot, as\n\
              # where two lanes merge into one, do not see each other there: the newer one waits.\n\
@@ -2129,6 +2179,7 @@ impl CarNetwork {
                 "look": LOOK.map(|(at, r, close)| json!([at, r, close])),
                 "same_way": SAME_WAY_DEG,
                 "long_extra": LONG_EXTRA,
+                "traffic_lengths": TRAFFIC_LENGTHS,
                 "stacked": STACKED,
                 "close_ahead": [CLOSE_AHEAD.0, CLOSE_AHEAD.1],
                 "long_close_ahead": [LONG_CLOSE_AHEAD.0, LONG_CLOSE_AHEAD.1],
@@ -2458,7 +2509,7 @@ impl Kind {
 
     /// Length and width at 1:1, mirrors left out: what the kind's model is built to, what
     /// a stop line's points are placed by and the tests of queues and look-aheads go by.
-    fn size_m(self) -> (f64, f64) {
+    const fn size_m(self) -> (f64, f64) {
         match self {
             Kind::Sedan => (4.6, 1.82),
             Kind::Hatchback => (4.0, 1.76),
@@ -5152,12 +5203,42 @@ mod tests {
     }
 
     #[test]
+    fn traffic_probes_use_world_scale_for_both_body_sizes_but_not_for_block_heights() {
+        for (size, sedan, bus, axle, rear) in [
+            (0.5, 1150, 2500, "0.69", "3.00"),
+            (1.0, 2300, 5000, "1.38", "6.00"),
+            (2.0, 4600, 10000, "2.76", "12.00"),
+        ] {
+            let net =
+                CarNetwork::build(&crossroads(false), size, false, false, &world(), flat, open);
+            let functions = net.road_checks();
+            let road = &functions[0].1;
+            let support = &functions[1].1;
+            assert!(road.contains(&format!(
+                "tag=!arnis.car.long] run scoreboard players add #scan arnis.car {sedan}\n"
+            )));
+            assert!(road.contains(&format!(
+                "tag=arnis.car.long] run scoreboard players add #scan arnis.car {bus}\n"
+            )));
+            assert!(support.contains(&format!("positioned ^ ^ ^{axle} if block ~ ~-0.1 ~")));
+            assert!(support.contains(&format!("positioned ^ ^ ^-{rear} if block ~ ~-0.1 ~")));
+            assert_eq!(support.matches("if block ~ ~-2.1 ~").count(), 4);
+            let data = net.bedrock_data();
+            assert_eq!(
+                data["rules"]["traffic_lengths"],
+                serde_json::json!([4.6, 10.0])
+            );
+            assert_eq!(data["size"], size);
+        }
+    }
+
+    #[test]
     fn the_look_functions_scale_with_the_cars() {
         let net = CarNetwork::build(&crossroads(false), 2.0, false, false, &world(), flat, open);
         let looks = net.look_functions(false);
         // Look's eight, the dispatch, conflict and its sixteen ways through, the gate's two,
-        // clear and ease.
-        assert_eq!(looks.len(), 2 * 8 + 1 + 1 + PATH_SLICES + 2 + 2);
+        // clear, ease, road and support.
+        assert_eq!(looks.len(), 2 * 8 + 1 + 1 + PATH_SLICES + 2 + 4);
         let h0 = &looks
             .iter()
             .find(|(p, _)| p.ends_with("h0.mcfunction"))

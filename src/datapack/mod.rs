@@ -98,6 +98,12 @@ const CARS: &[(&str, &[u8])] = static_files![
     "data/arnis/function/cars/tick.mcfunction",
     "data/arnis/function/cars/drive.mcfunction",
     "data/arnis/function/cars/step.mcfunction",
+    "data/arnis/function/cars/start.mcfunction",
+    "data/arnis/function/cars/probe.mcfunction",
+    "data/arnis/function/cars/sweep.mcfunction",
+    "data/arnis/function/cars/fall.mcfunction",
+    "data/arnis/function/cars/down.mcfunction",
+    "data/arnis/function/cars/carry.mcfunction",
     "data/arnis/function/cars/claim.mcfunction",
     "data/arnis/function/cars/wheel/parking.mcfunction",
     "data/arnis/function/cars/wheel/face.mcfunction",
@@ -965,6 +971,13 @@ fn current_files(ctx: &PackContext) -> Vec<(String, Vec<u8>)> {
     ));
 
     if ex.cars {
+        // Traffic and player-driven cars both read the road, including on 1.21.1
+        // where only traffic runs.
+        out.extend(
+            crate::element_processing::driving::block_tags()
+                .into_iter()
+                .map(|(path, text)| (path, text.into_bytes())),
+        );
         out.extend(
             ctx.car_functions
                 .iter()

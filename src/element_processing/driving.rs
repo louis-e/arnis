@@ -104,7 +104,6 @@ fn controls(bindings: &[(&str, &str)]) -> String {
 pub fn pack_files(kinds: &[Body], size: f64, scale: f64, police: bool) -> Vec<(String, String)> {
     let mut out = functions(kinds, size, scale.clamp(0.05, 3.0), police);
     out.extend(predicates());
-    out.extend(block_tags());
     out
 }
 
@@ -964,7 +963,7 @@ pub(crate) fn predicates() -> Vec<(String, String)> {
 
 /// Blocks a car drives through, and blocks it never climbs however low they are. None is
 /// required, so a block or tag a version lacks leaves the rest working.
-fn block_tags() -> Vec<(String, String)> {
+pub(crate) fn block_tags() -> Vec<(String, String)> {
     let tag = |values: &[&str]| {
         let entries: Vec<String> = values
             .iter()

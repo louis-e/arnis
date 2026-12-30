@@ -19,17 +19,17 @@ const PASS = /(^minecraft:(air|cave_air|void_air|light_block.*|snow_layer|redsto
 /** Blocks that stop a car though they are thin or low: fences, walls, leaves, panes, bars. */
 const WALL = /fence|_wall$|^minecraft:(cobblestone_wall|border_block)|leaves|pane|iron_bars|chain$/;
 
-function passable(block) {
+export function passable(block) {
   if (!block) return false;
   if (block.isAir || block.isLiquid) return true;
   return PASS.test(block.typeId) && !WALL.test(block.typeId);
 }
 
-function wall(block) {
+export function wall(block) {
   return !!block && WALL.test(block.typeId) && !/_sign|sign$/.test(block.typeId);
 }
 
-function bottomSlab(block) {
+export function bottomSlab(block) {
   if (!block || !block.typeId.includes("slab") || block.typeId.includes("double")) return false;
   try {
     return block.permutation.getState("minecraft:vertical_half") === "bottom";

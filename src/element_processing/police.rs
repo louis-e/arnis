@@ -1441,7 +1441,7 @@ pub fn pack_files(setup: &Setup) -> Vec<(String, String)> {
     // The traffic ahead of a police car pulls over to the side for a few seconds.
     out.push(f(
         "clear_way",
-        "execute rotated as @s rotated ~ 0 positioned ^ ^ ^10 as @e[type=marker,tag=arnis.car,tag=!arnis.car.driven,tag=!arnis.car.parked,tag=!arnis.car.yield,distance=..7] at @s run function arnis:cars/police/pull_over\n",
+        "execute rotated as @s rotated ~ 0 positioned ^ ^ ^10 as @e[type=marker,tag=arnis.car,tag=!arnis.car.driven,tag=!arnis.car.parked,tag=!arnis.car.yield,tag=!arnis.car.fallen,distance=..7] at @s run function arnis:cars/police/pull_over\n",
     ));
     out.push(f(
         "pull_over",
