@@ -1563,7 +1563,11 @@
         {
             "key": "natural",
             "value": "shrubbery",
-            "description": "Generates a two-block-high bed of clipped shrubs, one leaf species per bed."
+            "description": "Generates a bed of clipped shrubs of one species, one to three blocks high by mapped height or two when untagged."
+        },
+        {
+            "key": "shrubbery:density",
+            "description": "Leaves gaps between clumps in sparse and medium shrubbery where the bed is large enough. Dense beds stay continuous."
         },
         {
             "key": "natural",
@@ -2336,7 +2340,7 @@
         {
             "key": "barrier",
             "value": "chain",
-            "description": "Leaves a three-block gap in the barrier line at the node."
+            "description": "Leaves a three-block gap at a node on a barrier. On a way, hangs chains between level posts along clear, straight stretches."
         },
         {
             "key": "barrier",

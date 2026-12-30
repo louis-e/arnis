@@ -18912,7 +18912,8 @@ fn generate_window_life(
 /// pitched one, a dentil row below it on ornate fabric, and a slab ledge over
 /// the base, which over a shopfront doubles as its cornice. All of it stands a
 /// block out from the wall, clear of the parapet on the wall itself; a stepped
-/// wall takes a flush trim course instead.
+/// wall takes a flush trim course instead. Return the optional last slab
+/// of a shopfront so that a corner downpipe can go in first.
 fn generate_facade_cornices(
     editor: &mut WorldEditor,
     element: &ProcessedWay,
@@ -18921,7 +18922,7 @@ fn generate_facade_cornices(
     building_passages: &CoordinateBitmap,
     facade: &FacadePlan,
     part_probe: Option<(&CoordinateBitmap, &FnvHashSet<(i32, i32)>)>,
-) {
+) -> Option<(i32, i32, i32, BlockWithProperties)> {
     if config.condition != BuildingCondition::Normal
         || !config.punched_windows()
         || config.building_height < 2 * config.floor_cycle
@@ -18935,7 +18936,7 @@ fn generate_facade_cornices(
                 | BuildingCategory::ContemporarySkyscraper
         )
     {
-        return;
+        return None;
     }
     // Pre-war masonry, and the rendered fabric of European towns, which is
     // corniced and coursed whatever its wall.
@@ -18962,7 +18963,7 @@ fn generate_facade_cornices(
         .flatten()
         .filter(|_| !cornice);
     if !cornice && !string_course && band.is_none() {
-        return;
+        return None;
     }
     let top_h = config.start_y_offset + config.building_height;
     // A zoned tower carries its belt course over the stone base, not the
@@ -18975,6 +18976,7 @@ fn generate_facade_cornices(
     let stair = trim_stair(config.trim_block);
     let slab = trim_slab(config.trim_block);
     let ledge = make_top_slab(slab);
+    let mut shop_ends = [None; 2];
     let cap = rooftops::bottom_slab(slab);
     // A tower of ten storeys and more is crowned by a cornice deep enough to
     // read from the street: a frieze, a corbel and a two-block overhang.
@@ -19058,14 +19060,14 @@ fn generate_facade_cornices(
             (ornate || deep_cornice) && wc.pos % 2 == 0 && !glazed_at(top_h - 1, config, col);
         let mut place = |block: BlockWithProperties, h: i32| {
             placed.push((lx, h + config.abs_terrain_offset, lz));
-            editor.set_block_with_properties_absolute(
+            editor.try_set_block_with_properties_absolute(
                 block,
                 lx,
                 h + config.abs_terrain_offset,
                 lz,
                 Some(&[AIR]),
                 None,
-            );
+            )
         };
         if deep_cornice {
             place(BlockWithProperties::simple(config.trim_block), top_h);
@@ -19105,7 +19107,18 @@ fn generate_facade_cornices(
         } else if string_course && course_h < top_h - 1 {
             // Over a shopfront the ledge is the shop's cornice.
             if config.ground == GroundFloor::Shopfront {
-                place(ledge.clone(), course_h);
+                let added = place(ledge.clone(), course_h);
+                if let Some(c) = facade
+                    .corner
+                    .as_ref()
+                    .filter(|c| added && c.vertex == (wc.x, wc.z))
+                {
+                    if wc.seg == c.seg_a {
+                        shop_ends[0] = Some(wc.normal);
+                    } else if wc.seg == c.seg_b {
+                        shop_ends[1] = Some(wc.normal);
+                    }
+                }
             } else {
                 flush.push(course_h);
             }
@@ -19144,6 +19157,23 @@ fn generate_facade_cornices(
         }
     }
     settle_stair_corners(editor, &placed);
+
+    // Close only the diagonal cell where both arms of this shop's course
+    // reached the same street corner. Stepped or interrupted ends stay open.
+    let c = facade.corner.as_ref()?;
+    let [Some(a), Some(b)] = shop_ends else {
+        return None;
+    };
+    let x = c.vertex.0 + a.0 + b.0;
+    let z = c.vertex.1 + a.1 + b.1;
+    let y = course_h + config.abs_terrain_offset;
+    (editor.in_bounds(x, z)
+        && !building_passages.contains(x, z)
+        && !editor.on_wall_footprint(x, z)
+        && !editor.in_street_clearance(x, y, z)
+        && !editor.cell_has_frame(x, y, z)
+        && y - editor.get_ground_level(x, z) >= 3)
+        .then_some((x, y, z, ledge))
 }
 
 /// Gives stairs that meet at a corner the inner or outer shape the game would, so a cornice
@@ -19262,6 +19292,7 @@ fn generate_storefront_awnings(
     config: &BuildingConfig,
     building_passages: &CoordinateBitmap,
     facade: &FacadePlan,
+    has_shop_tenants: bool,
 ) {
     if config.ground != GroundFloor::Shopfront || config.condition != BuildingCondition::Normal {
         return;
@@ -19287,6 +19318,18 @@ fn generate_storefront_awnings(
     let awning = options[rng.random_range(0..options.len())];
     let y = config.ground_floor_top() - 1 + config.abs_terrain_offset;
 
+    // A single mapped shop can turn its canopy onto the second street.
+    // Separate tenants and striped valances keep their own straight fronts.
+    let corner = facade.corner.as_ref().filter(|_| {
+        !has_shop_tenants
+            && config.kit.stripes.is_none()
+            && tagged_shop(&element.tags)
+            && !matches!(
+                element.tags.get("shop").map(String::as_str),
+                Some("mall" | "vacant" | "no")
+            )
+    });
+    let mut ends = [None; 2];
     let mut by_run: std::collections::BTreeMap<usize, Vec<WallColumn>> = Default::default();
     for &wc in facade_columns(&element.nodes, config).iter() {
         by_run.entry(wc.run).or_default().push(wc);
@@ -19318,6 +19361,7 @@ fn generate_storefront_awnings(
             if to - from + 1 < MIN_AWNING {
                 continue;
             }
+            let mut continuous = true;
             for (i, wc) in front[from..=to].iter().enumerate() {
                 let (nx, nz) = wc.normal;
                 let block = match config.kit.stripes {
@@ -19326,7 +19370,7 @@ fn generate_storefront_awnings(
                 };
                 let deep = config.kit.stripes.is_some() && config.floor_cycle >= 4;
                 for d in 1..=if deep { 2 } else { 1 } {
-                    editor.set_block_with_properties_absolute(
+                    continuous &= editor.try_set_block_with_properties_absolute(
                         make_closed_trapdoor(block, facing_for_normal(nx, nz), "top"),
                         wc.x + nx * d,
                         y + 1 - d,
@@ -19336,7 +19380,56 @@ fn generate_storefront_awnings(
                     );
                 }
             }
+            // Only join two uninterrupted awnings. Record the width of
+            // each end pier between the window and the shared vertex.
+            if let Some(c) = corner.filter(|_| continuous) {
+                let first = &front[0];
+                let last = &front[front.len() - 1];
+                if first.seg == c.seg_b && (first.x, first.z) == c.vertex {
+                    ends[0] = Some((first.normal, from));
+                }
+                if last.seg == c.seg_a && (last.x, last.z) == c.vertex {
+                    ends[1] = Some((last.normal, front.len() - 1 - to));
+                }
+            }
         }
+    }
+
+    let (Some(c), [Some((a, da)), Some((b, db))]) = (corner, ends) else {
+        return;
+    };
+    // At a convex right angle, walking away from the corner on either
+    // wall goes against the other wall's normal.
+    if da.max(db) > 2 {
+        return;
+    }
+    let (x, z) = c.vertex;
+    let mut turn = Vec::with_capacity(1 + da + db);
+    turn.push((x + a.0 + b.0, z + a.1 + b.1, a));
+    for (out, along, gap) in [(a, b, da), (b, a, db)] {
+        for d in 0..gap as i32 {
+            turn.push((x + out.0 - along.0 * d, z + out.1 - along.1 * d, out));
+        }
+    }
+    if turn.iter().any(|&(px, pz, _)| {
+        !editor.in_bounds(px, pz)
+            || building_passages.contains(px, pz)
+            || editor.on_wall_footprint(px, pz)
+            || editor.in_street_clearance(px, y, pz)
+            || y - editor.get_ground_level(px, pz) < 3
+            || (y - 2..=y).any(|h| editor.block_exists_absolute(px, h, pz))
+    }) {
+        return;
+    }
+    for (px, pz, normal) in turn {
+        editor.set_block_with_properties_absolute(
+            make_closed_trapdoor(awning, facing_for_normal(normal.0, normal.1), "top"),
+            px,
+            y,
+            pz,
+            Some(&[AIR]),
+            None,
+        );
     }
 }
 
@@ -22758,7 +22851,7 @@ pub fn generate_buildings(
         part_probe,
     );
 
-    generate_facade_cornices(
+    let shop_corner = generate_facade_cornices(
         editor,
         element,
         &config,
@@ -22799,7 +22892,17 @@ pub fn generate_buildings(
             &facade,
             stepped_outline.as_ref(),
         );
-        generate_storefront_awnings(editor, element, &config, effective_passages, &facade);
+        generate_storefront_awnings(
+            editor,
+            element,
+            &config,
+            effective_passages,
+            &facade,
+            !shop_points.is_empty(),
+        );
+    }
+    if let Some((x, y, z, slab)) = shop_corner {
+        editor.set_block_with_properties_absolute(slab, x, y, z, Some(&[AIR]), None);
     }
 
     // Create roof area = floor area + wall outline (so roof covers the walls too)
@@ -34617,6 +34720,137 @@ mod style_tests {
             row_bay: None,
             axis: None,
             kit: Default::default(),
+        }
+    }
+
+    #[test]
+    fn a_shop_ledge_turns_only_where_both_street_fronts_reach_the_corner() {
+        use crate::coordinate_system::cartesian::XZBBox;
+        use crate::element_processing::building_facade::CornerPlan;
+        use crate::element_processing::building_test_support::{
+            bitmap_with, rect_way, test_editor,
+        };
+
+        let bounds = XZBBox::rect_from_xz_lengths(60.0, 60.0).unwrap();
+        let way = rect_way(100, 20, 20, 38, 36, &[("shop", "bakery")]);
+        let mut config = test_config(15, false, false);
+        config.ground = GroundFloor::Shopfront;
+        config.trim_block = SMOOTH_SANDSTONE;
+        config.abs_terrain_offset = 7;
+        let y = config.ground_floor_top() + 1 + config.abs_terrain_offset;
+        let expected = make_top_slab(CUT_SANDSTONE_SLAB);
+        for (i, (x, z, dx, dz)) in [
+            (20, 20, -1, -1),
+            (38, 20, 1, -1),
+            (38, 36, 1, 1),
+            (20, 36, -1, 1),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut facade = FacadePlan::empty();
+            facade.corner = Some(CornerPlan {
+                vertex: (x, z),
+                seg_a: (i + 3) % 4,
+                seg_b: i,
+            });
+            let (u, v) = (x + dx, z + dz);
+            let draw = |blocked: Option<(i32, i32)>, passages: &[(i32, i32)]| {
+                let mut editor = test_editor(&bounds);
+                if let Some((bx, bz)) = blocked.filter(|p| *p != (u, v)) {
+                    editor.set_block_absolute(STONE_BRICK_WALL, bx, y, bz, None, None);
+                }
+                let corner = generate_facade_cornices(
+                    &mut editor,
+                    &way,
+                    &config,
+                    false,
+                    &bitmap_with(&bounds, passages),
+                    &facade,
+                    None,
+                );
+                // A downpipe is built after the two runs, before their corner.
+                if blocked == Some((u, v)) {
+                    for h in y - 1..=y + 1 {
+                        editor.set_block_absolute(STONE_BRICK_WALL, u, h, v, Some(&[AIR]), None);
+                    }
+                }
+                if let Some((x, y, z, slab)) = corner {
+                    editor.set_block_with_properties_absolute(slab, x, y, z, Some(&[AIR]), None);
+                }
+                editor
+            };
+            let clear = draw(None, &[]);
+            for (px, pz) in [(u, z), (x, v), (u, v)] {
+                assert_eq!(clear.get_block_absolute(px, y, pz), Some(expected.block));
+                assert_eq!(
+                    clear.block_properties_absolute(px, y, pz).as_ref(),
+                    expected.properties.as_deref()
+                );
+            }
+            assert!(!clear.block_exists_absolute(u, y - 1, v));
+            for end in [(u, z), (x, v)] {
+                assert!(!draw(Some(end), &[]).block_exists_absolute(u, y, v));
+            }
+            assert!(!draw(None, &[(u, v)]).block_exists_absolute(u, y, v));
+            assert_eq!(
+                draw(Some((u, v)), &[]).get_block_absolute(u, y, v),
+                Some(STONE_BRICK_WALL)
+            );
+        }
+    }
+
+    #[test]
+    fn a_single_shops_awnings_turn_only_a_clear_street_corner() {
+        use crate::coordinate_system::cartesian::XZBBox;
+        use crate::element_processing::building_facade::CornerPlan;
+        use crate::element_processing::building_test_support::{rect_way, test_editor};
+
+        let xz = XZBBox::rect_from_xz_lengths(60.0, 60.0).unwrap();
+        let mut config = test_config(15, false, false);
+        config.ground = GroundFloor::Shopfront;
+        config.style_seed = 100;
+        let y = config.ground_floor_top() - 1;
+        let corners = [
+            (20, 20, -1, -1),
+            (38, 20, 1, -1),
+            (38, 36, 1, 1),
+            (20, 36, -1, 1),
+        ];
+        for (i, (x, z, dx, dz)) in corners.into_iter().enumerate() {
+            let mut facade = FacadePlan::empty();
+            facade.corner = Some(CornerPlan {
+                vertex: (x, z),
+                seg_a: (i + 3) % 4,
+                seg_b: i,
+            });
+            let draw = |shop, tenants, pipe| {
+                let way = rect_way(100, 20, 20, 38, 36, &[("shop", shop)]);
+                let mut editor = test_editor(&xz);
+                let (u, v) = (x + dx, z + dz);
+                if pipe {
+                    editor.set_block_absolute(STONE_BRICK_WALL, u, y, v, None, None);
+                }
+                generate_storefront_awnings(
+                    &mut editor,
+                    &way,
+                    &config,
+                    &CoordinateBitmap::new_empty(),
+                    &facade,
+                    tenants,
+                );
+                let at = |x, z| editor.get_block_absolute(x, y, z);
+                let block = at(x - 4 * dx, v).expect("awning over the first window");
+                assert_eq!(at(u, z - 4 * dz), Some(block));
+                if pipe {
+                    assert_eq!(at(u, v), Some(STONE_BRICK_WALL));
+                }
+                [at(x, v), at(u, v), at(u, z)].map(|b| b == Some(block))
+            };
+            assert_eq!(draw("bakery", false, false), [true; 3]);
+            assert_eq!(draw("bakery", false, true), [false; 3]);
+            assert_eq!(draw("bakery", true, false), [false; 3]);
+            assert_eq!(draw("mall", false, false), [false; 3]);
         }
     }
 
