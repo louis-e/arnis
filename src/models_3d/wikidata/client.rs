@@ -1,4 +1,4 @@
-//! HTTP fetcher for model files (STL or GLB) with URL-hash on-disk cache.
+//! HTTP fetcher for STL model files with URL-hash on-disk cache.
 
 use crate::models_3d::{ok_status, read_capped, unless_absent, FetchError};
 use fnv::FnvHasher;
@@ -47,7 +47,7 @@ fn url_hash(url: &str) -> String {
     format!("{:016x}", h.finish())
 }
 
-/// Fetches a model file (STL or GLB) by URL with on-disk cache keyed by URL hash.
+/// Fetches an STL file by URL with on-disk cache keyed by URL hash.
 pub fn fetch_model(url: &str) -> Result<Vec<u8>, FetchError> {
     let dir = cache_root();
     let key = url_hash(url);

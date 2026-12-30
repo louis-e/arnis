@@ -4041,9 +4041,6 @@ fn gui_start_generation(
                     (fetch_result, overture_data, ground_handle.join().ok())
                 })
             };
-            if args.use_3d && !args.skip_objects() {
-                crate::models_3d::catalogue::read_list_meanwhile();
-            }
             if crate::models_3d::entries::active(&args) {
                 crate::models_3d::entries::read_list_meanwhile(bbox);
             }

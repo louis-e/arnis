@@ -4,9 +4,7 @@ use crate::block_definitions::*;
 use crate::block_palette::closest_blocks;
 use crate::colors::{color_text_to_rgb_tuple, RGBTuple};
 use crate::models_3d::footprint::{hidden_under, Bbox, Footprint};
-use crate::models_3d::voxelize::{
-    glb_model_bbox, guarded, voxelize_glb, voxelize_solid_triangles, Work, WorldTransform,
-};
+use crate::models_3d::voxelize::{guarded, voxelize_solid_triangles, Work, WorldTransform};
 use crate::models_3d::wikidata::client::fetch_model;
 use crate::models_3d::wikidata::index::lookup;
 use crate::models_3d::wikidata::stl::{bbox, parse_triangles};
@@ -468,73 +466,17 @@ pub(super) fn parse_meters(raw: &str) -> Option<f64> {
     (parsed.is_finite() && parsed > 0.0).then_some(parsed)
 }
 
-fn is_glb(bytes: &[u8]) -> bool {
-    bytes.len() >= 4 && &bytes[0..4] == b"glTF"
-}
-
 /// The model's blocks on ground at height 0.
 fn convert(
     bytes: &[u8],
     placement: &Placement,
     scale: f64,
 ) -> Result<Vec<([i32; 3], Block)>, String> {
-    let voxels = guarded(|| {
-        if is_glb(bytes) {
-            voxelize_glb_for_placement(bytes, placement, scale)
-        } else {
-            voxelize_stl(bytes, placement, scale)
-        }
-    })?;
+    let voxels = guarded(|| voxelize_stl(bytes, placement, scale))?;
     if voxels.is_empty() {
         return Err("it has no blocks".into());
     }
     Ok(voxels)
-}
-
-/// GLB path: uniform intrinsic scale from OSM height, then voxelize.
-fn voxelize_glb_for_placement(
-    bytes: &[u8],
-    placement: &Placement,
-    scale: f64,
-) -> Result<Vec<([i32; 3], Block)>, String> {
-    let (bmin, bmax) = glb_model_bbox(bytes, &Work::new())?;
-    let model_y = bmax[1] - bmin[1];
-    let model_x = bmax[0] - bmin[0];
-    let model_z = bmax[2] - bmin[2];
-
-    let intrinsic_scale = match (placement.osm_height_m, placement.osm_xz_extent_m) {
-        (Some(h), _) if model_y > 1e-4 => h as f32 / model_y,
-        (_, Some(xz)) if model_x.max(model_z) > 1e-4 => xz as f32 / model_x.max(model_z),
-        _ => 1.0,
-    };
-    if !intrinsic_scale.is_finite() || intrinsic_scale <= 0.0 {
-        return Err("derived intrinsic_scale not finite/positive".into());
-    }
-
-    let final_y = model_y * intrinsic_scale;
-    let final_x = model_x * intrinsic_scale;
-    let final_z = model_z * intrinsic_scale;
-    let max_xz = final_x.max(final_z);
-    let max_overall = final_x.max(final_y).max(final_z);
-    if max_xz > MAX_XZ_EXTENT_M || final_y > MAX_Y_EXTENT_M || max_overall < MIN_EXTENT_M {
-        return Err(format!(
-            "scaled extents {:.0}×{:.0}×{:.0} m outside caps",
-            final_x, final_y, final_z
-        ));
-    }
-
-    let transform = WorldTransform::new(
-        0.0,
-        intrinsic_scale as f64,
-        [0.0, 0.0, 0.0],
-        scale,
-        placement.world_yaw_degrees,
-        placement.anchor_x as f32,
-        0.0,
-        placement.anchor_z as f32,
-    );
-    let work = Work::for_span(max_overall * scale as f32, scale as f32);
-    voxelize_glb(bytes, transform, &work)
 }
 
 fn voxelize_stl(
@@ -579,9 +521,6 @@ fn voxelize_stl(
     };
 
     let transform = WorldTransform::new(
-        0.0,
-        1.0,
-        [0.0, 0.0, 0.0],
         scale,
         placement.world_yaw_degrees,
         placement.anchor_x as f32,
@@ -1076,6 +1015,88 @@ pub(crate) mod tests {
             osm_height_m: h,
             osm_xz_extent_m: xz,
             voxels: Vec::new(),
+        }
+    }
+
+    fn sloped_editor(bbox: &crate::coordinate_system::cartesian::XZBBox) -> WorldEditor<'_> {
+        use crate::coordinate_system::geographic::LLBBox;
+        use crate::ground::test_support::ground_with_land_cover_and_heights;
+        use crate::land_cover::LandCoverData;
+        let side = 41;
+        let lc = LandCoverData {
+            grid: vec![vec![0u8; side]; side],
+            water_distance: vec![vec![0u8; side]; side],
+            water_blend_cache: once_cell::sync::OnceCell::new(),
+            beach_tiles: once_cell::sync::OnceCell::new(),
+            inland_water: Default::default(),
+            width: side,
+            height: side,
+            cells_per_meter: 1.0,
+        };
+        // Rising one block every two eastward.
+        let heights = vec![(0..side).map(|x| 10.0 + (x / 2) as f32).collect(); side];
+        let ground = ground_with_land_cover_and_heights(lc, heights, side, side);
+        let llbbox = LLBBox::new(54.6, 9.9, 54.61, 9.91).unwrap();
+        let mut editor =
+            WorldEditor::new(std::path::PathBuf::from("/dev/null/unused"), bbox, llbbox);
+        editor.set_ground(std::sync::Arc::new(ground));
+        editor
+    }
+
+    #[test]
+    fn a_model_on_a_slope_stands_at_its_middle_ground_on_a_foundation() {
+        let bbox =
+            crate::coordinate_system::cartesian::XZBBox::rect_from_min_max(0, 0, 40, 40).unwrap();
+        let mut editor = sloped_editor(&bbox);
+        let mut voxels = Vec::new();
+        for x in 10..20 {
+            for z in 10..16 {
+                for y in 0..5 {
+                    voxels.push(([x, y, z], BRICK));
+                }
+            }
+        }
+        let prescan = PrescanResult {
+            suppressed_ids: HashSet::new(),
+            placements: vec![Placement {
+                qid: "Q35525".into(),
+                anchor_x: 15,
+                anchor_z: 13,
+                footprint: Bbox {
+                    min_x: 10,
+                    max_x: 19,
+                    min_z: 10,
+                    max_z: 15,
+                },
+                voxels,
+                ..placement(None, None)
+            }],
+        };
+        let ground: Vec<i32> = (10..20).map(|x| editor.get_ground_level(x, 12)).collect();
+        let mut sorted = ground.clone();
+        sorted.sort_unstable();
+        let base = sorted[sorted.len() / 2];
+        assert!(
+            ground[0] < base && ground[9] > base,
+            "the test needs a slope: {ground:?}"
+        );
+        place_wikidata_models(&mut editor, &prescan, &[0]);
+        for (i, x) in (10..20).enumerate() {
+            for z in 10..16 {
+                let filled = |y: i32| editor.get_block_absolute(x, y, z) == Some(BRICK);
+                // The model's own five layers from the base.
+                assert!((base..base + 5).all(filled), "column {x},{z}");
+                assert!(!filled(base + 5), "column {x},{z} top");
+                // Downhill, a foundation from just above the ground to the base.
+                assert!(
+                    (ground[i] + 1..base).all(filled),
+                    "column {x},{z} foundation"
+                );
+                assert!(
+                    !filled(ground[i].min(base - 1)),
+                    "column {x},{z} below the ground"
+                );
+            }
         }
     }
 

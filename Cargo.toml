@@ -39,7 +39,6 @@ flate2 = { version = "1.1", features = ["zlib-rs"] }
 fnv = "1.0.7"
 fs2 = "0.4"
 geo = "0.33.1"
-gltf = { version = "1", default-features = false, features = ["import", "names", "utils", "KHR_materials_unlit"] }
 image = { version = "0.25", default-features = false, features = ["bmp", "dds", "ff", "gif", "hdr", "ico", "jpeg", "png", "pnm", "qoi", "tga", "tiff", "webp"] }
 include_dir = "0.7"
 indicatif = "0.18.4"

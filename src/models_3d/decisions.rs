@@ -1,11 +1,12 @@
-//! What a One World job has decided about a model: the first piece to place or miss it decides.
+//! What a One World job has decided about a building entry: the first piece to place or miss it decides.
 
-use super::list::HELD_LIST_ENV;
 use serde::{Deserialize, Serialize};
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::time::Duration;
 
+/// Named for a source since removed: a job begun before that finds its decisions on a resume.
+const FOLDER: &str = "catalogue_models";
 /// How often and how far apart a decision being written is read again.
 const READS: u32 = 20;
 const READ_GAP: Duration = Duration::from_millis(10);
@@ -15,7 +16,7 @@ struct Decision {
     id: String,
     placed: bool,
     why: String,
-    /// The layer a building entry's drawing stands on, so every piece places it alike.
+    /// The layer the entry's drawing stands on, so every piece places it alike.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     base: Option<i32>,
 }
@@ -27,11 +28,9 @@ pub struct Decisions {
 }
 
 impl Decisions {
-    /// Kept beside the lists the job's coordinator took.
+    /// Kept beside the squares the job pinned.
     pub fn of_this_run() -> Decisions {
-        let lists = [HELD_LIST_ENV, crate::models_3d::entries::HELD_ENV];
-        let mut held = lists.iter().filter_map(std::env::var_os);
-        let held = held.find(|v| !v.is_empty());
+        let held = std::env::var_os(crate::models_3d::entries::HELD_ENV);
         Decisions::of_run(held, crate::net::prewarm())
     }
 
@@ -40,7 +39,7 @@ impl Decisions {
         let held = held.filter(|v| !v.is_empty() && !prewarm);
         let job = held.and_then(|p| PathBuf::from(p).parent().map(PathBuf::from));
         Decisions {
-            dir: job.map(|j| j.join("catalogue_models")),
+            dir: job.map(|j| j.join(FOLDER)),
         }
     }
 
@@ -236,15 +235,15 @@ mod tests {
     #[test]
     fn a_run_that_only_fills_the_caches_writes_no_decision() {
         let tmp = tempfile::tempdir().unwrap();
-        let held = tmp.path().join("catalogue_list.json").into_os_string();
+        let held = tmp.path().join("building_entries").into_os_string();
         let prewarm = Decisions::of_run(Some(held.clone()), true);
         assert!(prewarm.settle("15/1/2/a", true, "placed"));
         assert!(!prewarm.settle("15/1/2/a", false, "cut"));
-        assert!(!tmp.path().join("catalogue_models").exists());
+        assert!(!tmp.path().join(FOLDER).exists());
         let piece = Decisions::of_run(Some(held), false);
         assert!(piece.settle("15/1/2/a", true, "placed"));
         assert!(piece.settle("15/1/2/a", false, "cut"));
-        assert!(tmp.path().join("catalogue_models").exists());
+        assert!(tmp.path().join(FOLDER).exists());
         assert!(Decisions::of_run(None, false).dir.is_none());
     }
 }

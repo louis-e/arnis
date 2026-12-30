@@ -1,8 +1,8 @@
 use super::*;
 use crate::building_values::ENTRY;
 use crate::element_processing::building_test_support::rect_way;
-use crate::models_3d::catalogue::client::tests::{ok_body, serve_with};
-use crate::models_3d::catalogue::client::{sha256_hex, Turns};
+use crate::models_3d::download::tests::{ok_body, serve_with};
+use crate::models_3d::download::{sha256_hex, Turns};
 use crate::osm_parser::ProcessedWay;
 use crate::structures::schematic::test_schem;
 use clap::Parser;
@@ -174,7 +174,6 @@ impl Run {
             outlines,
             args,
             ground,
-            catalogued: &|_, _| false,
             job: None,
         };
         self.prescan_in(list, job, &world)
@@ -195,7 +194,6 @@ impl Run {
             outlines: &HashSet::new(),
             args,
             ground: &area.ground,
-            catalogued: &|_, _| false,
             job: area.job.as_ref(),
         };
         self.prescan_in(list, job, &world)
@@ -360,7 +358,7 @@ fn every_file_is_asked_for_by_arnis() {
     let heads = Arc::new(std::sync::Mutex::new(Vec::new()));
     let kept = heads.clone();
     let file = schem.clone();
-    let base = crate::models_3d::catalogue::client::tests::serve_heads(move |_, head, s| {
+    let base = crate::models_3d::download::tests::serve_heads(move |_, head, s| {
         kept.lock().unwrap().push(head.to_lowercase());
         let _ = s.write_all(&ok_body(&file));
     });
@@ -1933,7 +1931,6 @@ fn a_pieces_views_are_its_single_runs_parse_and_its_rings_go_by_its_generators_i
         outlines: &HashSet::new(),
         args: &args,
         ground: &|_, _| 0,
-        catalogued: &|_, _| false,
         job: Some(&views),
     };
     let own: Vec<&ProcessedElement> = piece
@@ -2023,7 +2020,6 @@ fn a_relations_rings_go_by_the_corners_the_piece_builds_of_them() {
         outlines: &HashSet::new(),
         args: &args,
         ground: &|_, _| 0,
-        catalogued: &|_, _| false,
         job: Some(&views),
     };
     let corners = |ring: &[(i32, i32)]| -> std::collections::BTreeSet<(i32, i32)> {
@@ -2217,7 +2213,6 @@ fn placed_on(
         args,
         ground,
         job: None,
-        catalogued: &|_, _| false,
     };
     let (landmarks, _) = run.prescan_in(list, job, &world);
     let count = landmarks.placement_count();
@@ -2689,7 +2684,6 @@ fn an_entry_that_gives_way_to_a_built_in_landmark_says_so_once() {
             outlines: &HashSet::new(),
             args,
             ground: &|_, _| 0,
-            catalogued: &|_, _| false,
             job: None,
         };
         let own = landmarks::prescan(&elements, &xzbbox, llbbox(), args, None);
@@ -3111,16 +3105,16 @@ fn a_turned_drawing_counts_by_where_its_cells_lie_on_the_map() {
 }
 
 #[test]
-fn a_catalogue_model_of_the_same_building_is_held_off_too() {
+fn a_downloaded_model_of_the_same_building_is_held_off_too() {
     let _floor = floor();
     let schem = house("minecraft:glass");
     let (home, _) = serve_files(vec![schem.clone()]);
     let list = list_of(&[entry_json("Q1", 7, &schem, &home)], &home);
     let args = world_turned(TURN);
     let (ax, az) = anchor();
-    let outline = |id: u64, x: i32| {
-        ProcessedElement::Way(rect_way(id, x, az, x + 2, az + 2, &[("building", "yes")]))
-    };
+    let tags = [("building", "yes"), ("wikidata", "Q866533")];
+    let outline =
+        |id: u64, x: i32| ProcessedElement::Way(rect_way(id, x, az, x + 2, az + 2, &tags));
     let elements = [
         building(7, &args, None),
         outline(8, ax),
@@ -3134,7 +3128,6 @@ fn a_catalogue_model_of_the_same_building_is_held_off_too() {
         outlines: &HashSet::new(),
         args: &args,
         ground: &|_, _| 0,
-        catalogued: &|_, id| id >= 8,
         job: None,
     };
     let (placed, held) = Run::new().prescan_in(&list, &Decisions::default(), &world);

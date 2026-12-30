@@ -1,5 +1,5 @@
 use super::*;
-use crate::models_3d::catalogue::client::tests::{ok_body, serve_heads};
+use crate::models_3d::download::tests::{ok_body, serve_heads};
 use std::io::Write;
 use std::sync::{Arc, Mutex};
 
