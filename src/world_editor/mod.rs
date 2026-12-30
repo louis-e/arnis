@@ -1406,6 +1406,41 @@ impl<'a> WorldEditor<'a> {
             .is_some_and(|t| t.trunk_within(x, z, 0, |_, _| true))
     }
 
+    /// Small planting beds in paved areas. Only a mapped trunk earns a
+    /// bed: a measured crown can overhang the paving from outside. Below
+    /// three quarters scale keep just the trunk cell.
+    pub(crate) fn mapped_tree_bed(&self, x: i32, z: i32) -> Option<Block> {
+        let trees = self.mapped_trunks.as_ref()?;
+        // Reject most paving with the shared trunk bitmap. A positive
+        // may come from the canopy map, so still verify the mapped trunk.
+        if self
+            .standing_trunks
+            .as_ref()
+            .and_then(|t| t.within_a_block(x, z, |_, _| true))
+            == Some(false)
+        {
+            return None;
+        }
+        let reach = i32::from(self.scale() >= 0.75);
+        let occupied = |a, b| {
+            self.on_carriageway(a, b)
+                || self.on_mapped_path(a, b)
+                || self.on_wall_footprint(a, b)
+                || self.in_drawn(a, b)
+                || self.is_mapped_water(a, b)
+                || self.in_clear_corridor(a, b)
+                || self.at_skylight(a, b)
+        };
+        if !trees.trunk_within(x, z, reach, |tx, tz| !occupied(tx, tz)) || occupied(x, z) {
+            return None;
+        }
+        Some(if self.mapped_trunk_at(x, z) {
+            COARSE_DIRT
+        } else {
+            GRASS_BLOCK
+        })
+    }
+
     /// Finds, once for the area and a margin round it, where the mapped trees stand their
     /// trunks and which of the canopy's trunk slots grow a tree outside every mapped tree's
     /// crown, so `keeps_its_ground` reads them rather than working each out again for every

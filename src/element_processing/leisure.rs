@@ -140,6 +140,23 @@ fn leisure_area(
             && !element.tags.contains_key("surface")
             && !editor.pit_apron.is_empty();
 
+        // A playground or schoolyard paved right through a group of
+        // mapped trees keeps their planting beds. Leave rubber and sand
+        // play surfaces, splash pads, courts and running tracks intact.
+        let beds = matches!(leisure_type.as_str(), "schoolyard" | "playground")
+            && matches!(block_type, GRAY_CONCRETE_POWDER | BLACK_CONCRETE)
+            && element
+                .tags
+                .get("playground")
+                .is_none_or(|s| s != "splash_pad");
+        let paving = |e: &WorldEditor, x, z| {
+            if beds && !road_mask.contains(x, z) {
+                e.mapped_tree_bed(x, z).unwrap_or(block_type)
+            } else {
+                block_type
+            }
+        };
+
         // Process leisure area nodes
         for node in &element.nodes {
             if let Some(prev) = previous_node {
@@ -168,7 +185,7 @@ fn leisure_area(
                             GRAY_CONCRETE,
                         ]
                     };
-                    editor.set_block(block_type, bx, 0, bz, Some(over), None);
+                    editor.set_block(paving(editor, bx, bz), bx, 0, bz, Some(over), None);
                 }
 
                 current_leisure.push((node.x, node.z));
@@ -203,7 +220,7 @@ fn leisure_area(
                 if turf {
                     editor.register_turf(x, z);
                 }
-                editor.set_block(block_type, x, 0, z, Some(&[GRASS_BLOCK]), None);
+                editor.set_block(paving(editor, x, z), x, 0, z, Some(&[GRASS_BLOCK]), None);
                 let park = matches!(leisure_type.as_str(), "park" | "garden");
                 let (in_bounds, owned) =
                     (park && editor.in_bounds(x, z), park && editor.owns(x, z));
@@ -390,6 +407,54 @@ mod tests {
     use crate::element_processing::building_test_support::{rect_way, test_editor};
     use crate::osm_parser::ProcessedElement;
     use clap::Parser;
+
+    #[test]
+    fn only_a_paved_playground_makes_room_for_tree_beds_and_spares_the_path() {
+        use crate::trees::mapped::MappedTrunks;
+        use std::sync::Arc;
+        let bounds = XZBBox::rect_from_min_max(0, 0, 40, 40).unwrap();
+        let args = Args::parse_from(["arnis", "--bbox", "1,2,3,4"]);
+        let tree = ProcessedElement::Node(crate::osm_parser::ProcessedNode {
+            id: 2,
+            x: 15,
+            z: 15,
+            tags: HashMap::from([("natural".into(), "tree".into())]).into(),
+        });
+        let trees = Arc::new(MappedTrunks::collect(&[tree], 1.0));
+        for (surface, pit, edge) in [
+            ("paved", COARSE_DIRT, GRAY_CONCRETE_POWDER),
+            ("sand", SAND, SAND),
+            ("rubber", RED_TERRACOTTA, RED_TERRACOTTA),
+        ] {
+            let mut editor = test_editor(&bounds);
+            editor.set_mapped_trunks(trees.clone());
+            let way = rect_way(
+                1,
+                10,
+                10,
+                20,
+                20,
+                &[("leisure", "playground"), ("surface", surface)],
+            );
+            let fills = FloodFillCache::precompute(&[ProcessedElement::Way(way.clone())], None);
+            let mut path = CoordinateBitmap::new(&bounds);
+            path.set(16, 15);
+            generate_leisure(
+                &mut editor,
+                &way,
+                &args,
+                &fills,
+                &CoordinateBitmap::new_empty(),
+                &BridgeSurfaceMap::empty(),
+                &path,
+            );
+            assert!(editor.check_for_block(15, 0, 15, Some(&[pit])), "{surface}");
+            assert!(
+                editor.check_for_block(16, 0, 15, Some(&[edge])),
+                "{surface}"
+            );
+        }
+    }
 
     #[test]
     fn rubber_playgrounds_keep_their_surface_but_splash_pads_get_no_dry_playsets() {

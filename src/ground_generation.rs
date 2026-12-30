@@ -1317,6 +1317,33 @@ pub fn generate_ground_region(
                                 .map_or(2, |cache| cache.seal_depth(editor, x, z, ground_y));
                             let y_min = (ground_y - depth).max(min_y() + 1);
                             if y_min <= fill_top {
+                                // Where grading cuts through soil, face just the
+                                // exposed fill. Leave turf, markings and existing
+                                // structures at their original levels.
+                                if depth >= 3
+                                    && under_block == DIRT
+                                    && planetary_body.is_none()
+                                    && !building_footprints.contains(x, z)
+                                    && !bridge_surface.contains(x, z)
+                                    && !tunnel_footprint.contains(x, z)
+                                    && shift == 0
+                                {
+                                    if let Some(low) = road_face(editor, x, ground_y, z, top) {
+                                        let masonry = if rock == terrain_surface::Rock::Red {
+                                            rock.base()
+                                        } else {
+                                            STONE_BRICKS
+                                        };
+                                        editor.fill_column_absolute(
+                                            masonry,
+                                            x,
+                                            z,
+                                            (low + 1).max(y_min),
+                                            fill_top,
+                                            true,
+                                        );
+                                    }
+                                }
                                 // Rock faces show their bedding down the whole step.
                                 // Off Earth the column stays plain stone.
                                 if slope > 4
@@ -2428,6 +2455,64 @@ const KEPT_ON_STEEP: &[Block] = &[
     swimming_pools::LINING,
 ];
 
+/// The low edge of a short vertical cut beside an asphalt lane, or
+/// of the fill carrying it over a slope. A natural ledge, a step along
+/// the carriageway and the gap under a bridge are not retaining walls.
+fn road_face(editor: &WorldEditor, x: i32, y: i32, z: i32, top: Option<Block>) -> Option<i32> {
+    let road = match top? {
+        b if ROAD_TOPS.contains(&b) => true,
+        GRASS_BLOCK | PODZOL | COARSE_DIRT | DIRT | MOSS_BLOCK => false,
+        _ => return None,
+    };
+    if editor.on_carriageway(x, z) != road {
+        return None;
+    }
+    SIDES
+        .iter()
+        .filter_map(|&((dx, dz), _)| {
+            let (a, b) = (x + dx, z + dz);
+            if road == editor.on_carriageway(a, b) || !editor.in_bounds(a, b) {
+                return None;
+            }
+            let low = editor.get_ground_level(a, b);
+            if !(2..=6).contains(&(y - low)) {
+                return None;
+            }
+            if road {
+                if editor.is_mapped_water(a, b)
+                    || editor.check_for_block_absolute(a, low, b, Some(&[WATER]), None)
+                {
+                    return None;
+                }
+            } else if !editor.was_road_top(a, low, b)
+                && !editor.check_for_block_absolute(a, low, b, Some(ROAD_TOPS), None)
+            {
+                return None;
+            }
+            // Look one step along the bank, allowing a diagonal. A single
+            // exposed cell between two gentle steps keeps its soil. Check
+            // heights and lane masks, independent of which verge filled first.
+            let continues = [-1, 1].into_iter().any(|side| {
+                (-1..=1).any(|along| {
+                    let (u, v) = (x + side * dz + along * dx, z + side * dx + along * dz);
+                    let (p, q) = (u + dx, v + dz);
+                    if !editor.in_bounds(u, v)
+                        || !editor.in_bounds(p, q)
+                        || editor.on_carriageway(u, v) != road
+                        || editor.on_carriageway(p, q) == road
+                    {
+                        return false;
+                    }
+                    let h = editor.get_ground_level(u, v);
+                    let l = editor.get_ground_level(p, q);
+                    (h - y).abs() <= 1 && (l - low).abs() <= 1 && (2..=6).contains(&(h - l))
+                })
+            });
+            continues.then_some(low)
+        })
+        .min()
+}
+
 /// A built-up cell beside a road's asphalt is its kerb: one row of plain stone along the street,
 /// so the mixed paving behind it reads as a pavement.
 fn beside_asphalt(editor: &WorldEditor, x: i32, y: i32, z: i32) -> bool {
@@ -3411,6 +3496,45 @@ mod tests {
         // Track keeps its grade.
         assert!(!shift_column(&mut e, 4, 1, 0, -1));
         assert_eq!(e.get_block_absolute(4, 2, 0), Some(RAIL));
+    }
+
+    #[test]
+    fn only_a_short_soil_face_beside_an_actual_lane_gets_masonry() {
+        use crate::element_processing::building_test_support::test_editor;
+        use crate::floodfill_cache::CoordinateBitmap;
+        let bounds = XZBBox::rect_from_min_max(0, 0, 20, 20).unwrap();
+        let mut editor = test_editor(&bounds);
+        let mut lanes = CoordinateBitmap::new(&bounds);
+        for z in 2..18 {
+            lanes.set(10, z);
+        }
+        editor.set_carriageway(std::sync::Arc::new(lanes));
+        let bank = |e: &WorldEditor, y| road_face(e, 11, y, 10, Some(GRASS_BLOCK));
+        assert_eq!(bank(&editor, 3), None, "no road built");
+        editor.set_block_absolute(CYAN_TERRACOTTA, 10, 0, 10, None, None);
+        assert_eq!(bank(&editor, 2), None, "isolated spot");
+        editor.register_road_surface_y(11, 9, 2);
+        assert_eq!(bank(&editor, 2), Some(0));
+        assert_eq!(bank(&editor, 1), None, "a single step has no exposed fill");
+        assert_eq!(bank(&editor, 8), None, "a cliff");
+        assert_eq!(road_face(&editor, 11, 3, 10, Some(WATER)), None);
+        assert_eq!(road_face(&editor, 11, 3, 10, Some(SAND)), None);
+        assert_eq!(
+            road_face(&editor, 11, 3, 11, Some(GRASS_BLOCK)),
+            None,
+            "only diagonal"
+        );
+        editor.register_road_surface_y(10, 10, 3);
+        editor.register_road_surface_y(10, 11, 3);
+        editor.register_road_surface_y(9, 10, 2);
+        let fill = |e: &WorldEditor| road_face(e, 10, 3, 10, Some(GRAY_CONCRETE_POWDER));
+        assert_eq!(fill(&editor), Some(0));
+        editor.set_block_absolute(WATER, 11, 0, 10, None, None);
+        assert_eq!(
+            fill(&editor),
+            None,
+            "no wall along the water or across lanes"
+        );
     }
 
     #[test]
