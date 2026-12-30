@@ -213,9 +213,18 @@ impl Moving {
                 .parts
                 .get(&from)
                 .is_some_and(|p| p.iter().any(|l| l.0 == y));
-            let column = self.grid.column(to.0, to.1).unwrap_or_default();
-            let over_door = column.iter().any(|&id| self.palette.is_door(id));
-            if sloped == 0 || over_door || whole || self.kept_plan((to.0, y, to.1)) {
+            if sloped == 0 || whole || self.kept_plan((to.0, y, to.1)) {
+                continue;
+            }
+            // Rebuilding from the old column must neither restore a door that moved
+            // away nor overwrite a leaf that moved in.
+            let over_door = old
+                .column(from.0, from.1)
+                .into_iter()
+                .chain(self.grid.column(to.0, to.1))
+                .flatten()
+                .any(|&id| self.palette.is_door(id));
+            if over_door {
                 continue;
             }
             let (a, b) = (f64::from(to.0 + self.low.0), f64::from(to.1 + self.low.1));

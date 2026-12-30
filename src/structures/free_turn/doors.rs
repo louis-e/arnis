@@ -1,6 +1,7 @@
 //! Doors after the turn: leaves side by side and the way free on both sides.
 
-use super::{most_common, Cell, Column, Moving, State, AIR, BESIDE, DOOR, GLASS, SHAPED};
+use super::super::schematic::falls;
+use super::{most_common, Cell, Column, Moving, State, AIR, BESIDE, DOOR, FULL, GLASS, SHAPED};
 use std::collections::HashSet;
 
 impl Moving {
@@ -30,6 +31,38 @@ impl Moving {
         self.way_in(door).any(|c| self.rank(c) >= SHAPED)
     }
 
+    /// Extend a solid threshold if the leaf steps past its edge.
+    fn support_leaf(&mut self, from: Column, to: Column, y: i32) {
+        let below = (to.0, y - 1, to.1);
+        if y > 0 && self.is_free(below) {
+            let floor = self.grid.get((from.0, y - 1, from.1));
+            if self.palette.rank(floor) == FULL && !falls(&self.palette.state(floor).name) {
+                self.grid.set(below, floor);
+            }
+        }
+    }
+
+    /// Where both halves of a leaf still stand together, unchanged by earlier moves.
+    fn intact_leaf(&self, (x, y, z): Cell) -> Option<Column> {
+        let bottom = self.source.grid.get((x, y, z));
+        let top = self.source.grid.get((x, y + 1, z));
+        let lower = self.palette.state(bottom);
+        let upper = self.palette.state(top);
+        if !lower.is_lower_door()
+            || upper.get("half") != Some("upper")
+            || lower.name != upper.name
+            || lower.faces() != upper.faces()
+            || lower.get("hinge") != upper.get("hinge")
+        {
+            return None;
+        }
+        let to = self.image_at((x, z), y);
+        (self.image_at((x, z), y + 1) == to
+            && self.grid.get((to.0, y, to.1)) == bottom
+            && self.grid.get((to.0, y + 1, to.1)) == top)
+            .then_some(to)
+    }
+
     /// Puts the leaves of a double door that came apart side by side again.
     pub(super) fn pair_doors(&mut self) {
         let lower: Vec<bool> = self
@@ -41,30 +74,36 @@ impl Moving {
         let mut second_leaves: HashSet<Cell> = HashSet::new();
         for leaf in self.source.grid.found(&lower) {
             let (x, y, z) = leaf;
-            let across = self.palette.door_side(self.source.grid.get(leaf)).0 == 0;
-            let side = if across { (1, 0) } else { (0, 1) };
-            let other = (x + side.0, z + side.1);
-            let second = (other.0, y, other.1);
-            let is_leaf = |c: Cell| self.palette.is_door(self.source.grid.get(c));
-            if !is_leaf(second) || second_leaves.contains(&leaf) {
+            if second_leaves.contains(&leaf) {
                 continue;
             }
+            let id = self.source.grid.get(leaf);
+            let across = self.palette.door_side(id).0 == 0;
+            let side = if across { (1, 0) } else { (0, 1) };
+            let second = (x + side.0, y, z + side.1);
+            let first = self.palette.state(id);
+            let other = self.palette.state(self.source.grid.get(second));
+            if first.name != other.name || first.faces() != other.faces() {
+                continue;
+            }
+            let (Some(one), Some(two)) = (self.intact_leaf(leaf), self.intact_leaf(second)) else {
+                continue;
+            };
             second_leaves.insert(second);
-            let (one, two) = (self.image_at((x, z), y), self.image_at(other, y));
             let want = (one.0 + side.0, one.1 + side.1);
-            let layers: Vec<i32> = (0..self.grid.height)
-                .filter(|&y| is_leaf((other.0, y, other.1)))
-                .collect();
+            // A door in the same column on another floor may have no partner at all.
+            let layers = [y, y + 1];
             if two == want || layers.iter().any(|&y| self.is_door((want.0, y, want.1))) {
                 continue;
             }
+            self.support_leaf(two, want, y);
             for y in layers {
                 let beside = BESIDE.map(|(dx, dz)| self.grid.get((two.0 + dx, y, two.1 + dz)));
                 let plain = beside
                     .into_iter()
                     .filter(|&id| self.palette.rank(id) >= GLASS);
                 let wall = most_common(plain).unwrap_or(AIR);
-                let leaf = self.source.grid.get((other.0, y, other.1));
+                let leaf = self.grid.get((two.0, y, two.1));
                 self.grid.set((want.0, y, want.1), leaf);
                 self.grid.set((two.0, y, two.1), wall);
             }
@@ -106,7 +145,8 @@ impl Moving {
             if !steps_out {
                 continue;
             }
-            for leaf in leaves {
+            for leaf @ (x, y, z) in leaves {
+                self.support_leaf((x, z), (x + dx, z + dz), y);
                 for (x, y, z) in halves(self, leaf) {
                     let (here, before) = ((x, y, z), (x + dx, y, z + dz));
                     let (door, step) = (self.grid.get(here), self.grid.get(before));
@@ -142,10 +182,34 @@ impl Moving {
                         continue;
                     }
                     self.grid.set(step, AIR);
+                    if !closing {
+                        continue;
+                    }
                     for side in [1, -1] {
-                        let beside = (x + side * dz, y, z + side * dx);
-                        if closing && self.is_free(beside) {
+                        let (sx, sz) = (side * dz, side * dx);
+                        let beside = (x + sx, y, z + sz);
+                        let next = (step.0 + sx, y, step.2 + sz);
+                        let new_jamb = self.is_free(beside);
+                        if new_jamb {
                             self.grid.set(beside, id);
+                        }
+                        // The new jamb can still be one cell short of a wall.
+                        let far = (next.0 + way * dx, y, next.2 + way * dz);
+                        // Or the wall may bend back across one leaf of a pair.
+                        // Continue the jamb only where the same solid wall resumes.
+                        let mate = self.grid.get((x - sx, y, z - sz));
+                        let ahead = (step.0 + way * dx, y, step.2 + way * dz);
+                        let bends_back = self.palette.rank(id) >= GLASS
+                            && self.grid.get(beside) == id
+                            && self.grid.get(ahead) == id
+                            && self.palette.is_door(mate)
+                            && self.palette.door_side(mate) == (dx, dz);
+                        if (new_jamb && self.rank(far) >= SHAPED || bends_back)
+                            && self.is_free(next)
+                            && !falls(&self.palette.state(id).name)
+                            && !self.still_joined(step)
+                        {
+                            self.grid.set(next, id);
                         }
                     }
                 }

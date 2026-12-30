@@ -44,9 +44,13 @@ impl Moving {
             let mut changed: Vec<(Cell, u16)> = Vec::new();
             for &(from, (x, z)) in &columns {
                 let id = self.grid.get((x, y, z));
-                // Only what still stands where it was carried to: a door may have moved in.
+                // A door beside glass isn't window lining, even if it hasn't moved.
                 let carried = id == old.get((from.0, y, from.1));
-                if !carried || !self.grid.beside(&open, x, z) || !behind(from) {
+                if !carried
+                    || self.palette.is_door(id)
+                    || !self.grid.beside(&open, x, z)
+                    || !behind(from)
+                {
                     continue;
                 }
                 let round = (-1..=1).flat_map(|dx| (-1..=1).map(move |dz| (x + dx, z + dz)));
