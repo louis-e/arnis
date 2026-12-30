@@ -110,13 +110,12 @@ fn fetch_file(dir: &Path, file: &Listed, rules: &Rules) -> Result<Vec<u8>, Strin
 
 /// Whether this run places drawings: it reads the entries and places landmarks.
 pub(super) fn placed(args: &Args) -> bool {
-    super::active(args) && landmarks::placed(args) && args.scale == 1.0
+    super::active(args) && landmarks::placed(args)
 }
 
 /// Why a drawing does not go into a world that is no world for it: nothing failed.
-const UNFIT: [&str; 3] = [
+const UNFIT: [&str; 2] = [
     "landmarks are off",
-    "the world is not at one block a metre",
     "it is drawn for another turn of the world",
 ];
 
@@ -417,6 +416,8 @@ fn group_of<'a>(
 ) -> Option<Vec<Member<'a>>> {
     let member = |entry: &'a Entry, drawing: &'a list::Drawing| {
         let at = landmarks::drawn_at(entry.lat, entry.lon, llbbox, args, drawing.turn)?;
+        // Touching boxes and their shared turn are in the files' one-metre grid.
+        let at = (at.0 / args.scale, at.1 / args.scale);
         Some(Member { entry, drawing, at })
     };
     let Some(own) = member(entry, drawing) else {
@@ -616,13 +617,10 @@ fn draw(
     let args = world.args;
     // Before anything is fetched: a world the drawing cannot go into asks for nothing.
     if !placed(args) {
-        return Err(match args.scale == 1.0 {
-            true => UNFIT[0].to_string(),
-            false => UNFIT[1].to_string(),
-        });
+        return Err(UNFIT[0].to_string());
     }
     if !drawing.fits(args.rotation) {
-        return Err(UNFIT[2].to_string());
+        return Err(UNFIT[1].to_string());
     }
     // What the list says of its blocks spares the download; the file is checked all the same.
     let available = landmarks::drawing_palette(args);
@@ -770,7 +768,8 @@ fn lay_relief(
         return Err("its drawing stands in another piece of this world".to_string());
     }
     // Before anything is fetched: a world the relief cannot go into asks for nothing.
-    if !placed(args) {
+    // A relief matches specific wall widths and floor courses, unlike a complete drawing.
+    if !placed(args) || args.scale != 1.0 {
         return Err(match args.scale == 1.0 {
             true => UNFIT[0].to_string(),
             false => "it is laid only at one block a metre".to_string(),

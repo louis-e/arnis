@@ -27,6 +27,16 @@ pub(crate) struct Bbox {
 }
 
 impl Bbox {
+    pub fn intersection(self, other: Self) -> Option<Self> {
+        let b = Self {
+            min_x: self.min_x.max(other.min_x),
+            max_x: self.max_x.min(other.max_x),
+            min_z: self.min_z.max(other.min_z),
+            max_z: self.max_z.min(other.max_z),
+        };
+        (b.min_x <= b.max_x && b.min_z <= b.max_z).then_some(b)
+    }
+
     pub fn contains(&self, x: i32, z: i32) -> bool {
         x >= self.min_x && x <= self.max_x && z >= self.min_z && z <= self.max_z
     }
@@ -272,26 +282,39 @@ impl Standing {
 /// between such a wall and a room not drawn over; none where most of it is drawn over.
 pub(crate) fn walls_among(
     element: &ProcessedElement,
-    drawn: &HashSet<(i32, i32)>,
+    bounds: Bbox,
+    drawn: impl Fn((i32, i32)) -> bool,
 ) -> Vec<(i32, i32)> {
     let Some(own) = Standing::of(element) else {
         return Vec::new();
     };
-    let hit: Vec<(i32, i32)> = drawn.iter().copied().filter(|&c| own.holds(c)).collect();
     // All its columns: its area ends in the middle of those its walls run through.
     let columns = own.area.size + own.walls.len() as f64 / 2.0 + 1.0;
-    if 2.0 * hit.len() as f64 >= columns {
-        return Vec::new();
-    }
     let wall = |c: (i32, i32)| own.walls.contains(&c);
     let shut = |(x, z): (i32, i32)| {
         [(1, 0), (-1, 0), (0, 1), (0, -1)].iter().any(|(dx, dz)| {
             let (before, behind) = ((x - dx, z - dz), (x + dx, z + dz));
-            let kept = wall(before) && drawn.contains(&before);
-            kept && !drawn.contains(&behind) && !wall(behind) && own.holds(behind)
+            let kept = wall(before) && drawn(before);
+            kept && !drawn(behind) && !wall(behind) && own.holds(behind)
         })
     };
-    hit.into_iter().filter(|&c| wall(c) || shut(c)).collect()
+    let mut hits = 0;
+    let mut kept = Vec::new();
+    for z in bounds.min_z..=bounds.max_z {
+        for x in bounds.min_x..=bounds.max_x {
+            let c = (x, z);
+            if drawn(c) && own.holds(c) {
+                hits += 1;
+                if 2.0 * f64::from(hits) >= columns {
+                    return Vec::new();
+                }
+                if wall(c) || shut(c) {
+                    kept.push(c);
+                }
+            }
+        }
+    }
+    kept
 }
 
 /// The ground of the buildings a drawing replaces, their courtyards left out.
@@ -519,9 +542,15 @@ pub(crate) mod tests {
         let drawn: HashSet<(i32, i32)> = (0..=20)
             .flat_map(|x| (0..=20).map(move |z| (x, z)))
             .collect();
+        let bounds = Bbox {
+            min_x: 0,
+            min_z: 0,
+            max_x: 20,
+            max_z: 20,
+        };
         let kept = |x0: i32, x1: i32| {
             let corners = [(x0, 2), (x1, 2), (x1, 18), (x0, 18)];
-            walls_among(&ring(1, &corners, HOUSE), &drawn)
+            walls_among(&ring(1, &corners, HOUSE), bounds, |c| drawn.contains(&c))
         };
         // Wall on wall, then one the drawing reaches 5 blocks into: its floors go.
         let shared: HashSet<_> = kept(20, 60).into_iter().collect();
@@ -534,7 +563,7 @@ pub(crate) mod tests {
         assert_eq!(kept(19, 60).len(), 17 + 2 + 15);
         // A wing two blocks deep in the drawing between its walls, entered five deep: walls alone.
         let wing = [(15, 6), (60, 6), (60, 9), (15, 9)];
-        let kept_wing = walls_among(&ring(1, &wing, HOUSE), &drawn);
+        let kept_wing = walls_among(&ring(1, &wing, HOUSE), bounds, |c| drawn.contains(&c));
         assert_eq!(kept_wing.len(), 4 + 5 + 5);
         assert!(kept_wing.iter().all(|c| c.0 == 15 || c.1 == 6 || c.1 == 9));
         // One three columns deep, and a small one touched on two sides.
@@ -542,7 +571,19 @@ pub(crate) mod tests {
         let corner = [(20, 20), (24, 20), (24, 24), (20, 24)];
         let mut both = drawn.clone();
         both.extend((20..=24).map(|x| (x, 20)).chain((20..=24).map(|z| (20, z))));
-        assert_eq!(walls_among(&ring(1, &corner, HOUSE), &both).len(), 9);
+        assert_eq!(
+            walls_among(
+                &ring(1, &corner, HOUSE),
+                Bbox {
+                    max_x: 24,
+                    max_z: 24,
+                    ..bounds
+                },
+                |c| both.contains(&c)
+            )
+            .len(),
+            9
+        );
         assert!(kept(21, 60).is_empty(), "it does not touch");
         assert!(kept(4, 22).is_empty(), "it is drawn over");
     }
