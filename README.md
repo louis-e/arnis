@@ -19,6 +19,22 @@ Download the [latest release](https://github.com/louis-e/arnis/releases/) or [co
 Choose your area on the map using the rectangle tool, then simply click on <i>Start Generation</i>!
 Additionally, you can customize various generation settings, such as world scale, spawn point, or building interior generation.
 
+### Agent skills marketplace
+
+This repository ships an agent-agnostic skills marketplace at [`.agents/plugins/marketplace.json`](.agents/plugins/marketplace.json). The plugin lives under [`plugins/arnis/`](plugins/arnis/) (not the repo root) and teaches agents to drive the CLI and contribute to the codebase.
+
+```sh
+# Point any agent that reads .agents marketplaces at this repo, then install arnis@arnis
+
+# Codex (optional)
+codex plugin marketplace add louis-e/arnis
+codex plugin add arnis@arnis
+
+# Claude Code (optional)
+claude plugin marketplace add louis-e/arnis
+claude plugin install arnis@arnis
+```
+
 ## 📚 Documentation
 
 <img src="assets/git/documentation.png" width="100%" alt="Banner">

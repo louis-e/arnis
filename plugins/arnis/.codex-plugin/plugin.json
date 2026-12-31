@@ -1,0 +1,42 @@
+{
+  "name": "arnis",
+  "version": "3.5.0",
+  "description": "Generate real-world geography as Minecraft Java/Bedrock, Luanti, or Hytale worlds from OpenStreetMap and elevation data, and contribute to the Arnis Rust codebase.",
+  "author": {
+    "name": "louis-e",
+    "url": "https://github.com/louis-e"
+  },
+  "homepage": "https://arnismc.com",
+  "repository": "https://github.com/louis-e/arnis",
+  "license": "Apache-2.0",
+  "keywords": [
+    "arnis",
+    "minecraft",
+    "openstreetmap",
+    "osm",
+    "world-generation",
+    "bedrock",
+    "luanti",
+    "hytale",
+    "cli",
+    "rust",
+    "agent-skills"
+  ],
+  "skills": "./skills/",
+  "interface": {
+    "displayName": "Arnis",
+    "shortDescription": "Real-world Minecraft world generation",
+    "longDescription": "Arnis turns real-world geography into playable Minecraft Java Edition (1.21.4+), Bedrock Edition, Luanti (Minetest), and experimental Hytale worlds. It fetches OpenStreetMap and elevation data, then generates terrain, buildings, roads, water, and optional interiors, caves, winter, and One World merges. This plugin teaches agents to drive the CLI accurately (flags match src/args.rs), pick output formats, and build or test the Rust/Tauri project for contributions. Official site: arnismc.com. Download only from arnismc.com or github.com/louis-e/arnis.",
+    "category": "Coding",
+    "developerName": "louis-e",
+    "websiteURL": "https://arnismc.com",
+    "supportURL": "https://github.com/louis-e/arnis/issues",
+    "privacyPolicyURL": "https://arnismc.com/privacypolicy.html",
+    "logo": "./.claude-plugin/icon.png",
+    "defaultPrompt": [
+      "Generate a small Minecraft Java world for central Munich at half scale with winter and caves.",
+      "Build Arnis from source without the GUI and print --help for the generation flags.",
+      "Add this bbox to a One World save and explain which flags the first run locks in."
+    ]
+  }
+}
