@@ -1,7 +1,7 @@
 //! Motorway guide signs at exits. Finds each exit leaving a motorway or trunk road, plans
 //! what its signs say in the country's style (`crate::country`), and builds them: a gantry
 //! over the carriageway where the exit starts, with the exit tab above it in North America,
-//! and a sign in the gore where the exit leaves. Java only, like all signage; the panels are
+//! and a sign in the gore where the exit leaves. The panels are
 //! drawn by `crate::decals::guide`.
 
 use crate::block_definitions::*;
@@ -571,7 +571,7 @@ const PLAZA_M: f64 = 120.0;
 const MAX_LINES: usize = 3;
 const MAX_ROUTES: usize = 3;
 
-pub fn plan(elements: &[ProcessedElement], style: Style, scale: f64) -> GuidePlan {
+pub fn plan(elements: &[ProcessedElement], style: Style, scale: f64, bedrock: bool) -> GuidePlan {
     let mut roads: Vec<Road> = Vec::new();
     for element in elements {
         let ProcessedElement::Way(way) = element else {
@@ -754,6 +754,7 @@ pub fn plan(elements: &[ProcessedElement], style: Style, scale: f64) -> GuidePla
             !before[e].iter().any(|&o| signed[o] == Some(true))
                 && add_sites(
                     &mut plan, approach, exit, &roads, &at_node, content, style, scale, reach,
+                    bedrock,
                 ),
         );
     }
@@ -1037,6 +1038,7 @@ fn add_sites(
     style: Style,
     scale: f64,
     heading: f64,
+    bedrock: bool,
 ) -> bool {
     let tint = style.panel_tint(approach.road.highway == "motorway");
     let mut signed = false;
@@ -1103,7 +1105,7 @@ fn add_sites(
         let spots = gantry_spots(approach, roads, at_node, back, slack, heading, false);
         if !spots.is_empty() {
             signed = true;
-            let (spots, folded) = across(spots);
+            let (spots, folded) = across(spots, bedrock);
             plan.sites
                 .entry(spots[0].way)
                 .or_default()
@@ -1129,7 +1131,7 @@ fn add_sites(
             if spots.is_empty() {
                 continue;
             }
-            let (spots, folded) = across(spots);
+            let (spots, folded) = across(spots, bedrock);
             let mut lines = content.lines.clone();
             let advance = loop {
                 let made = GuidePanel::new(
@@ -1216,7 +1218,13 @@ fn add_sites(
 
 /// Whether a gantry over `spots` lies diagonally, as its first one asks, and the spots it does
 /// not lie too skewed over, on a curve.
-fn across(mut spots: Vec<Spot>) -> (Vec<Spot>, bool) {
+fn across(mut spots: Vec<Spot>, bedrock: bool) -> (Vec<Spot>, bool) {
+    // At every inside corner the folded panel needs two frames in one cell.
+    // Bedrock uses the nearest cardinal face instead. The gantry span below
+    // already accounts for the angle across the road.
+    if bedrock {
+        return (spots, false);
+    }
     let folded = spots.first().is_some_and(|s| is_diagonal(s.dir));
     spots.retain(|s| {
         let (x, z) = (s.dir.0.abs(), s.dir.1.abs());
@@ -1864,6 +1872,10 @@ mod tests {
     use crate::element_processing::signage::SignageContext;
     use std::sync::Arc;
 
+    fn plan(elements: &[ProcessedElement], style: Style, scale: f64) -> GuidePlan {
+        super::plan(elements, style, scale, false)
+    }
+
     fn node(id: u64, x: i32, z: i32, tags: &[(&str, &str)]) -> ProcessedNode {
         ProcessedNode {
             id,
@@ -2075,9 +2087,11 @@ mod tests {
             way: 1,
         };
         let kept = |degs: &[f64]| {
-            let (spots, folded) = across(degs.iter().map(|d| at(*d)).collect());
+            let (spots, folded) = across(degs.iter().map(|d| at(*d)).collect(), false);
             (spots.iter().map(|s| s.x).collect::<Vec<_>>(), folded)
         };
+        let (spots, folded) = across(vec![at(45.0)], true);
+        assert!(!folded && spots.len() == 1);
         assert_eq!(kept(&[25.0, 45.0, 5.0, 16.0]), (vec![25, 45, 16], true));
         assert_eq!(kept(&[20.0, 0.0, 40.0, 29.0]), (vec![20, 0, 29], false));
     }
@@ -2598,7 +2612,7 @@ mod tests {
                 dir: (f64::from(dx) * d, f64::from(dz) * d),
                 way: 10,
             };
-            let (_, folded) = across(vec![spot.clone()]);
+            let (_, folded) = across(vec![spot.clone()], false);
             let key = panel_key(flat, folded);
             let mut ctx = SignageContext::with_keys(vec![key.clone()]);
             ctx.guide.sites.insert(

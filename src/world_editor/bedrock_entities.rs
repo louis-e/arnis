@@ -57,6 +57,30 @@ pub(super) fn block_entity(java: &Compound, block: Option<Block>) -> Option<Comp
     Some(out)
 }
 
+/// Bedrock uses newline-separated plain text, not Java text components.
+pub(super) fn wall_sign(x: i32, y: i32, z: i32, lines: &[&str]) -> Compound {
+    let side = |text: String| {
+        Value::Compound(Compound::from([
+            ("Text".into(), Value::String(text)),
+            ("SignTextColor".into(), Value::Int(-986896)), // white dye
+            ("IgnoreLighting".into(), Value::Byte(0)),
+            ("PersistFormatting".into(), Value::Byte(1)),
+            ("HideGlowOutline".into(), Value::Byte(0)),
+            ("TextOwner".into(), Value::String(String::new())),
+        ]))
+    };
+    let text = lines[..lines.len().min(4)].join("\n");
+    Compound::from([
+        ("id".into(), Value::String("Sign".into())),
+        ("x".into(), Value::Int(x)),
+        ("y".into(), Value::Int(y)),
+        ("z".into(), Value::Int(z)),
+        ("IsWaxed".into(), Value::Byte(1)),
+        ("FrontText".into(), side(text)),
+        ("BackText".into(), side(String::new())),
+    ])
+}
+
 /// A Java item frame as Bedrock's frame block and block entity, with its position.
 pub(super) fn item_frame(java: &Compound) -> Option<((i32, i32, i32), BedrockBlock, Compound)> {
     let (block_name, entity_id) = match string(java.get("id")?)? {
@@ -114,6 +138,20 @@ pub(super) fn item_frame(java: &Compound) -> Option<((i32, i32, i32), BedrockBlo
     };
     entity.insert("ItemDropChance".to_string(), Value::Float(drop_chance));
     Some((pos, block, entity))
+}
+
+/// The map linked to a converted frame, if any.
+pub(super) fn frame_map_id(frame: &Compound) -> Option<i32> {
+    let Value::Compound(item) = frame.get("Item")? else {
+        return None;
+    };
+    let Value::Compound(tag) = item.get("tag")? else {
+        return None;
+    };
+    let Value::Long(id) = tag.get("map_uuid")? else {
+        return None;
+    };
+    i32::try_from(*id).ok()
 }
 
 /// The FlowerPot block entity holding `plant`.

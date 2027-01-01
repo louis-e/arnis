@@ -667,7 +667,7 @@
   "meld_plan_tip": "Pokazuje dla zaznaczonego obszaru i bieżących ustawień, jakie dane odczyta uruchomienie i ile z nich cache już zawiera. Tylko odczytuje dysk.",
   "overture_tip": "Dodaje budynki, których brakuje w OpenStreetMap, na podstawie obrysów z Overture Maps. Najbardziej pomaga na obszarach wiejskich. Są wykrywane ze zdjęć satelitarnych, więc część może być błędna.",
   "models_3d_tip": "Dodaje modele 3D słynnych zabytków, np. Wieży Eiffla, oraz rekwizyty, takie jak samochody, łodzie, dźwigi, samoloty i turbiny wiatrowe.",
-  "signage_tip": "Czytelne tablice z obrazem. Podstawowe obejmują nazwy ulic, znaki drogowe, przystanki i billboardy. Pełne dodają nazwy sklepów, numery domów i znaki przejść. Tylko Java.",
+  "signage_tip": "Czytelne tablice z obrazem. Podstawowe obejmują nazwy ulic, znaki drogowe, przystanki i billboardy. Pełne dodają nazwy sklepów, numery domów i znaki przejść.",
   "winter_tip": "Pokrywa ziemię, dachy i drzewa śniegiem, zamraża rzeki i jeziora oraz zmienia każdy biom w śnieżny, więc w grze ciągle pada śnieg. Drogi pozostają czyste.",
   "christmas_tip": "Jarmarki bożonarodzeniowe z drewnianymi budkami, ubrana choinka, piramidy, świeczniki łukowe, szopki i girlandy świetlne tam, gdzie zaznacza je OpenStreetMap, a do tego choinka na rynku i światełka nad uliczkami starego miasta tam, gdzie nie zaznacza żadnych. „Auto” ustawia je od 20 listopada do 6 stycznia, a „Wł.” i „Wył.” działają w dowolnym dniu. Śnieg na budkach pojawia się z opcją „Zima”.",
   "post_apocalyptic_tip": "Zamienia miasto w ruiny: częściowo zawalone budynki, wybite okna, popękane drogi z trawą, gruz, mech i pnącza, a wszystkie światła zgaszone. Dobrze pasuje do opcji Epidemia zombie.",

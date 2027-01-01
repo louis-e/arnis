@@ -1,4 +1,4 @@
-//! Decides which decal each element needs, then places the frames. Java only.
+//! Decides which decal each element needs, then places the frames.
 //! Rendering lives in `crate::decals`.
 
 use crate::args::{Args, SignageLevel};
@@ -7,6 +7,7 @@ use crate::bresenham::bresenham_line;
 use crate::coordinate_system::geographic::LLBBox;
 use crate::decals::font;
 use crate::decals::region::SignRegion;
+use crate::decals::registry::SpeedStyle;
 use crate::decals::{pictograms, DecalKey, DecalRegistry, ShieldStyle, TextStyle, TrafficSign};
 use crate::element_processing::building_facade::FacadeAnchor;
 use crate::element_processing::buildings::is_underground_building;
@@ -16,7 +17,7 @@ use crate::element_processing::highways::{
 };
 use crate::floodfill_cache::{BuildingFootprintBitmap, RoadMaskBitmap};
 use crate::osm_parser::{ProcessedElement, ProcessedNode, ProcessedWay};
-use crate::world_editor::WorldEditor;
+use crate::world_editor::{WorldEditor, WorldFormat};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Mutex;
 
@@ -260,7 +261,13 @@ fn parse_maxspeed(tags: &HashMap<String, String>, region: SignRegion) -> Option<
     if value == 0 || value > 200 {
         return None;
     }
-    let mph = raw.contains("mph") || (!raw.contains("km") && region.default_mph());
+    // Never print the first number of a list, range or conditional restriction.
+    let mph = match raw[digits.len()..].trim() {
+        "" => region.default_mph(),
+        "km/h" | "kmh" | "kph" => false,
+        "mph" => true,
+        _ => return None,
+    };
     Some((value, mph))
 }
 
@@ -365,8 +372,13 @@ pub fn highway_way_signs(tags: &HashMap<String, String>, region: SignRegion) -> 
     if let Some((value, mph)) = parse_maxspeed(tags, region) {
         out.speed = Some(DecalKey::SpeedLimit {
             value,
-            mph,
-            style: region.speed_style(),
+            // British speed discs show just the number. The same applies
+            // to Irish discs, where unsigned OSM values are metric.
+            mph: mph && region != SignRegion::UkIreland,
+            style: match (region.speed_style(), mph) {
+                (SpeedStyle::CaPlate, true) | (SpeedStyle::UsPlate, false) => SpeedStyle::Disc,
+                (style, _) => style,
+            },
         });
     }
     if matches!(
@@ -389,9 +401,9 @@ pub fn highway_way_signs(tags: &HashMap<String, String>, region: SignRegion) -> 
 }
 
 /// Sign for a highway node (stop, give way, crossing) or a level crossing node.
-pub fn highway_node_sign(tags: &HashMap<String, String>, level: SignageLevel) -> Option<DecalKey> {
+fn highway_node_sign(tags: &HashMap<String, String>, level: SignageLevel) -> Option<TrafficSign> {
     if tags.get("railway").map(String::as_str) == Some("level_crossing") {
-        return Some(DecalKey::Traffic(TrafficSign::LevelCrossing));
+        return Some(TrafficSign::LevelCrossing);
     }
     let highway = tags.get("highway")?.as_str();
     let sign = match highway {
@@ -407,6 +419,20 @@ pub fn highway_node_sign(tags: &HashMap<String, String>, level: SignageLevel) ->
             TrafficSign::Crossing
         }
         _ => return None,
+    };
+    Some(sign)
+}
+
+fn node_sign_key(
+    tags: &HashMap<String, String>,
+    level: SignageLevel,
+    region: SignRegion,
+) -> Option<DecalKey> {
+    let sign = match highway_node_sign(tags, level)? {
+        TrafficSign::Crossing if region == SignRegion::NorthAmerica => {
+            TrafficSign::PedestrianWarning
+        }
+        sign => sign,
     };
     Some(DecalKey::Traffic(sign))
 }
@@ -585,9 +611,6 @@ pub fn build_intersection_index(elements: &[ProcessedElement], scale: f64) -> In
         let Some(name) = way.tags.get("name").and_then(|n| clean_name(n)) else {
             continue;
         };
-        if !font::supports(&name) {
-            continue;
-        }
         let half_width = highway_block_range(highway, &way.tags, scale);
         streets.push((way, name, half_width));
     }
@@ -821,10 +844,7 @@ pub fn build_node_headings(
         let Some(key) = highway_node_sign(&node.tags, level) else {
             continue;
         };
-        let one_way = matches!(
-            key,
-            DecalKey::Traffic(TrafficSign::Stop | TrafficSign::GiveWay)
-        );
+        let one_way = matches!(key, TrafficSign::Stop | TrafficSign::GiveWay);
         let forward = match node.tags.get("direction").map(String::as_str) {
             Some("forward") => Some(true),
             Some("backward") => Some(false),
@@ -904,7 +924,7 @@ fn keys_for_element(
             if let Some(NameSign::Decal(k)) = poi_name_sign(tags, level) {
                 keys.insert(k);
             }
-            if let Some(k) = highway_node_sign(tags, level) {
+            if let Some(k) = node_sign_key(tags, level, region) {
                 keys.insert(k);
             }
             if tags.get("highway").map(String::as_str) == Some("bus_stop") {
@@ -1039,7 +1059,18 @@ pub fn build_context(
     let level = args.signage;
     let lat = (llbbox.min().lat() + llbbox.max().lat()) / 2.0;
     let lon = (llbbox.min().lng() + llbbox.max().lng()) / 2.0;
-    let region = SignRegion::detect(lat, lon);
+    // Use the same country as the gantries and driving side. The coarse
+    // rectangles alone put Alaska in Canada and parts of Mexico in the US.
+    let region = match guide_style.country() {
+        Some("US") => SignRegion::NorthAmerica,
+        Some("CA") => SignRegion::Canada,
+        Some("GB" | "IE") => SignRegion::UkIreland,
+        Some("AU" | "NZ") => SignRegion::Oceania,
+        Some("JP") => SignRegion::Japan,
+        Some("DE" | "AT" | "CH") => SignRegion::Germanic,
+        Some(_) => SignRegion::Europe,
+        None => SignRegion::detect(lat, lon),
+    };
     let intersections = build_intersection_index(elements, args.scale);
     let node_headings = build_node_headings(elements, level, args.scale);
     let crossing_rails = build_crossing_rails(elements);
@@ -1056,7 +1087,12 @@ pub fn build_context(
     }
     drop_keys_over_budget(&mut keys);
     // Infrastructure, so added past the budget's cut like the street blades.
-    let mut guide = crate::element_processing::guide_signs::plan(elements, guide_style, args.scale);
+    let mut guide = crate::element_processing::guide_signs::plan(
+        elements,
+        guide_style,
+        args.scale,
+        args.bedrock,
+    );
     guide.trim(MAX_GUIDE_TILES);
     keys.extend(guide.keys());
     let mut town =
@@ -1065,6 +1101,9 @@ pub fn build_context(
     keys.extend(town.keys());
     for post in intersections.values() {
         for blade in &post.blades {
+            if !font::supports(&blade.name) {
+                continue; // native wall sign
+            }
             keys.insert(DecalKey::text(
                 TextStyle::StreetName(region),
                 &blade.name,
@@ -1138,6 +1177,11 @@ fn road_sign_post(
     {
         return None;
     }
+    // Bedrock frames are real blocks without Java's Fixed flag. Use a
+    // full support rather than depending on an open trapdoor staying put.
+    if editor.format() == WorldFormat::BedrockMcWorld {
+        return traffic_sign_post(editor, x, base, z);
+    }
     let &[facing] = facings else {
         return traffic_sign_post(editor, x, base, z);
     };
@@ -1194,7 +1238,7 @@ fn traffic_sign_post(editor: &mut WorldEditor, x: i32, base: i32, z: i32) -> Opt
         return None;
     }
     for dy in 1..=POST_SHAFT {
-        editor.set_block_absolute(STONE_BRICK_WALL, x, base + dy, z, None, None);
+        editor.set_block_absolute(IRON_BARS, x, base + dy, z, None, None);
     }
     let head = base + POST_SHAFT + 1;
     editor.set_block_absolute(LIGHT_GRAY_CONCRETE, x, head, z, None, None);
@@ -1211,6 +1255,7 @@ fn street_name_post(
     base: i32,
     z: i32,
     levels: i32,
+    full_top: bool,
 ) -> Option<i32> {
     let levels = levels.max(1);
     if !free_for_post(editor, x, base, z, POST_SHAFT + levels) {
@@ -1222,7 +1267,7 @@ fn street_name_post(
     let first = base + POST_SHAFT + 1;
     for level in 0..levels {
         // Blade art fills the lower half, so a slab below another row would show a gap.
-        let block = if level == levels - 1 {
+        let block = if level == levels - 1 && !full_top {
             POLISHED_ANDESITE_SLAB
         } else {
             POLISHED_ANDESITE
@@ -1306,21 +1351,25 @@ fn place_wall_panel(
     // first, and a farther depth must win by more than one column to be taken.
     let mut best: Option<(i32, i32)> = None;
     for depth in [0, -1, 1, -2, 2] {
+        // A second business can share a wall with the first. Check the
+        // entire row, including the frame cells, before filling any gaps.
+        let (left_x, left_z) = host_at(0, depth);
+        if !editor.decal_panel_fits(left_x, y, left_z, facing, key) {
+            continue;
+        }
         let mut solid = 0;
-        let mut usable = true;
+        let mut blocked = false;
         for c in 0..cols {
             let (hx, hz) = host_at(c, depth);
-            let (px, pz) = (hx + fx, hz + fz);
-            // The frame's own cell must be free and above the terrain, or it is culled.
-            if !editor.cell_open_at(px, y, pz) || y - editor.get_absolute_y(px, 0, pz) < 1 {
-                usable = false;
+            if editor.cell_has_frame(hx, y, hz) {
+                blocked = true;
                 break;
             }
             if !editor.cell_open_at(hx, y, hz) {
                 solid += 1;
             }
         }
-        if !usable {
+        if blocked {
             continue;
         }
         if solid == cols {
@@ -1371,20 +1420,8 @@ fn place_wall_panel(
         }
     }
 
-    for c in 0..cols {
-        let (hx, hz) = host_at(c, depth);
-        editor.place_map_decal_ex(
-            hx,
-            y,
-            hz,
-            facing,
-            entry.tile_id(c as u32, 0),
-            0,
-            false,
-            true,
-        );
-    }
-    true
+    let (left_x, left_z) = host_at(0, depth);
+    editor.place_decal_panel(left_x, y, left_z, facing, key, false, true)
 }
 
 /// Splits text into at most `max_lines` lines of about `max_len` characters at spaces.
@@ -1950,16 +1987,21 @@ fn place_street_name_post(
     let mut signs = Vec::with_capacity(post.blades.len());
     let (mut x_rows, mut z_rows) = (0, 0);
     for blade in &post.blades {
-        let key = DecalKey::text(style, &blade.name, 1);
-        if !ctx.has(&key) {
-            continue;
-        }
+        let sign = if font::supports(&blade.name) {
+            let key = DecalKey::text(style, &blade.name, 1);
+            if !ctx.has(&key) {
+                continue;
+            }
+            NameSign::Decal(key)
+        } else {
+            NameSign::Vanilla(blade.name.clone())
+        };
         let (row, faces) = if blade_along_x(blade.dir) {
             (&mut x_rows, [2, 3])
         } else {
             (&mut z_rows, [4, 5])
         };
-        signs.push((*row, faces, key));
+        signs.push((*row, faces, sign));
         *row += 1;
     }
     let levels = x_rows.max(z_rows);
@@ -2001,23 +2043,32 @@ fn place_street_name_post(
             // The maps sit in the cells beside the post. At a wall, on a
             // slope or at the edge of a world, the post alone can still fit.
             let g = post_ground(editor, footprints, px, pz, POST_SHAFT + levels)?;
-            let clear = signs.iter().all(|(level, faces, key)| {
+            let clear = signs.iter().all(|(level, faces, _)| {
                 let y = g + POST_SHAFT + 1 + level;
-                faces
-                    .iter()
-                    .all(|&f| editor.decal_panel_fits(px, y, pz, f, key))
+                faces.iter().all(|&f| editor.sign_face_fits(px, y, pz, f))
             });
             clear.then_some((px, pz, g))
         })
     else {
         return;
     };
-    let Some(first) = street_name_post(editor, px, ground, pz, levels) else {
+    let full_top = editor.format() == WorldFormat::BedrockMcWorld
+        || signs
+            .iter()
+            .any(|(row, _, sign)| *row == levels - 1 && matches!(sign, NameSign::Vanilla(_)));
+    let Some(first) = street_name_post(editor, px, ground, pz, levels, full_top) else {
         return;
     };
-    for (level, faces, key) in signs {
+    for (level, faces, sign) in signs {
         for facing in faces {
-            editor.place_decal(px, first + level, pz, facing, &key);
+            match &sign {
+                NameSign::Decal(key) => {
+                    editor.place_decal(px, first + level, pz, facing, key);
+                }
+                NameSign::Vanilla(_) => {
+                    place_name_sign(editor, px, first + level, pz, facing, &sign);
+                }
+            }
         }
     }
     ctx.note("street name posts", px, first, pz);
@@ -2037,7 +2088,7 @@ pub fn generate_highway_node_signage(
     if editor.crossings().is_some_and(|c| c.signed(node.id)) {
         return;
     }
-    let Some(key) = highway_node_sign(&node.tags, ctx.level).filter(|k| ctx.has(k)) else {
+    let Some(key) = node_sign_key(&node.tags, ctx.level, ctx.region).filter(|k| ctx.has(k)) else {
         return;
     };
     let (x, z) = (node.x, node.z);
@@ -2596,6 +2647,23 @@ mod tests {
     }
 
     #[test]
+    fn crossing_art_respects_the_region_level_and_signal_tags() {
+        let mut crossing = tags(&[("highway", "crossing"), ("crossing:markings", "zebra")]);
+        let us = SignRegion::NorthAmerica;
+        assert_eq!(
+            node_sign_key(&crossing, SignageLevel::Full, us),
+            Some(DecalKey::Traffic(TrafficSign::PedestrianWarning))
+        );
+        assert_eq!(
+            node_sign_key(&crossing, SignageLevel::Full, SignRegion::Germanic),
+            Some(DecalKey::Traffic(TrafficSign::Crossing))
+        );
+        assert_eq!(node_sign_key(&crossing, SignageLevel::Basic, us), None);
+        crossing.insert("crossing:signals".into(), "yes".into());
+        assert_eq!(node_sign_key(&crossing, SignageLevel::Full, us), None);
+    }
+
+    #[test]
     fn ski_run_boards_take_the_region_the_runs_are_planned_in() {
         use crate::decals::{PisteMark, PisteSymbol};
         use clap::Parser as _;
@@ -2673,7 +2741,9 @@ mod tests {
             parse_maxspeed(&tags(&[("maxspeed", "30 mph")]), eu),
             Some((30, true))
         );
-        assert_eq!(parse_maxspeed(&tags(&[("maxspeed", "none")]), eu), None);
+        for ambiguous in ["none", "30;50", "50 @ (wet)", "35 knots", "10-30", "5.5"] {
+            assert_eq!(parse_maxspeed(&tags(&[("maxspeed", ambiguous)]), eu), None);
+        }
         assert_eq!(parse_maxspeed(&tags(&[("maxspeed", "DE:urban")]), eu), None);
         assert_eq!(
             parse_maxspeed(&tags(&[("maxspeed", "25")]), SignRegion::NorthAmerica),
@@ -2843,6 +2913,8 @@ mod tests {
             }
         }
         assert!(place_wall_panel(&mut editor, 20, 4, 20, 2, &key));
+        // A second shop overlaps by one tile. It must not leave half a sign.
+        assert!(!place_wall_panel(&mut editor, 21, 4, 20, 2, &key));
 
         let tiles = placed_tiles(&editor, &ctx, &key);
         assert_eq!(tiles.len(), 2, "both tiles placed");
@@ -3229,7 +3301,7 @@ mod tests {
         editor.keep_door_way(20, 20);
         editor.keep_door_way_around(20, 20);
         assert_eq!(traffic_sign_post(&mut editor, 19, 0, 20), None);
-        assert_eq!(street_name_post(&mut editor, 19, 0, 20, 1), None);
+        assert_eq!(street_name_post(&mut editor, 19, 0, 20, 1, false), None);
         assert_eq!(editor.get_block_absolute(19, 1, 20), None);
         // The wider tree exclusion zone beyond the landing can still take a sign.
         assert_eq!(traffic_sign_post(&mut editor, 18, 0, 20), Some(3));

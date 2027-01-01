@@ -472,7 +472,7 @@ pub struct WorldEditor<'a> {
     bedrock_addon: Option<crate::bedrock_addon::Addon>,
     /// Bedrock only: what the run adds to the world's size, which sizes its staging folder.
     size_options: crate::world_utils::WorldSizeOptions,
-    /// Place bundled map image decals as map item frames. Java only.
+    /// Enable Java display entities for facade and street imagery.
     map_decals: bool,
     rides: Option<Arc<crate::datapack::RideMap>>,
     /// Signage context (decal registry, styles, intersections); shared with tile editors.
@@ -487,7 +487,7 @@ pub struct WorldEditor<'a> {
     /// None for the main editor, which owns everything.
     strict_bounds: Option<(i32, i32, i32, i32)>,
     /// Cells holding a decal frame. Frames are entities, so `set_block` reads them as empty.
-    frame_cells: FnvHashSet<(i32, i32, i32)>,
+    frame_cells: FnvHashMap<(i32, i32, i32), u8>,
     /// Trunk slots a schematic tree already stands in.
     tree_slots: FnvHashSet<(i32, i32)>,
     /// Cells before a door, which a tree planted after the building keeps its trunk off.
@@ -608,7 +608,7 @@ impl<'a> WorldEditor<'a> {
             crossings: None,
             car_network: None,
             strict_bounds: None,
-            frame_cells: FnvHashSet::default(),
+            frame_cells: FnvHashMap::default(),
             tree_slots: FnvHashSet::default(),
             door_ways: FnvHashSet::default(),
             fixed_steps: FnvHashSet::default(),
@@ -725,7 +725,7 @@ impl<'a> WorldEditor<'a> {
             crossings: None,
             car_network: None,
             strict_bounds: None,
-            frame_cells: FnvHashSet::default(),
+            frame_cells: FnvHashMap::default(),
             tree_slots: FnvHashSet::default(),
             door_ways: FnvHashSet::default(),
             fixed_steps: FnvHashSet::default(),
@@ -842,7 +842,7 @@ impl<'a> WorldEditor<'a> {
             crossings: None,
             car_network: None,
             strict_bounds: None,
-            frame_cells: FnvHashSet::default(),
+            frame_cells: FnvHashMap::default(),
             tree_slots: FnvHashSet::default(),
             door_ways: FnvHashSet::default(),
             fixed_steps: FnvHashSet::default(),
@@ -1862,7 +1862,7 @@ impl<'a> WorldEditor<'a> {
         }
     }
 
-    /// Enable map image decals (Java only).
+    /// Enable Java display entities (independent of the Signage setting).
     pub fn set_map_decals(&mut self, enabled: bool) {
         self.map_decals = enabled;
     }
@@ -2008,19 +2008,15 @@ impl<'a> WorldEditor<'a> {
         self.signage.take()
     }
 
-    /// The signage context, if decals are enabled and a registry was built.
+    /// Only Minecraft exports with signage enabled receive a registry.
     pub fn signage(&self) -> Option<Arc<crate::element_processing::signage::SignageContext>> {
-        if !self.map_decals {
-            return None;
-        }
         self.signage.clone()
     }
 
-    /// Decals are locked maps in item frames, which only Java reads. Bedrock and Luanti
-    /// never build a registry, so every handler is skipped.
+    /// Skip placement altogether when the pre-pass was disabled.
     #[inline]
     pub fn signage_enabled(&self) -> bool {
-        self.map_decals && self.signage.is_some()
+        self.signage.is_some()
     }
 
     /// Cell the frame occupies for a decal on the given face of block (bx, abs_y, bz).
@@ -2043,7 +2039,16 @@ impl<'a> WorldEditor<'a> {
 
     /// True if a decal frame already hangs here.
     pub fn cell_has_frame(&self, x: i32, abs_y: i32, z: i32) -> bool {
-        !self.frame_cells.is_empty() && self.frame_cells.contains(&(x, abs_y, z))
+        !self.frame_cells.is_empty() && self.frame_cells.contains_key(&(x, abs_y, z))
+    }
+
+    /// Two Java frames can meet in the same cell on different faces. On
+    /// Bedrock a frame occupies a whole block, regardless of its facing.
+    fn frame_slot_free(&self, x: i32, y: i32, z: i32, facing: i8) -> bool {
+        (0..=5).contains(&facing)
+            && self.frame_cells.get(&(x, y, z)).is_none_or(|faces| {
+                self.format != WorldFormat::BedrockMcWorld && faces & (1 << facing) == 0
+            })
     }
 
     /// Whether Java entities (item frame decals, facade panels) are written.
@@ -2085,6 +2090,9 @@ impl<'a> WorldEditor<'a> {
         if rel_y < 1 {
             return false;
         }
+        if !self.frame_slot_free(fx, fy, fz, facing) {
+            return false;
+        }
         if require_air && !self.cell_is_open(fx, fy, fz) {
             return false;
         }
@@ -2123,7 +2131,7 @@ impl<'a> WorldEditor<'a> {
             "minecraft:item_frame"
         };
         self.add_entity(id, fx, rel_y, fz, Some(extra));
-        self.frame_cells.insert((fx, fy, fz));
+        *self.frame_cells.entry((fx, fy, fz)).or_default() |= 1 << facing;
         true
     }
 
@@ -2307,6 +2315,9 @@ impl<'a> WorldEditor<'a> {
                 if fy - self.get_absolute_y(fx, 0, fz) < 1 || !self.cell_is_open(fx, fy, fz) {
                     return false;
                 }
+                if !self.frame_slot_free(fx, fy, fz, facing) {
+                    return false;
+                }
                 if require_hosts && self.cell_is_open(hx, hy, hz) {
                     return false;
                 }
@@ -2350,6 +2361,10 @@ impl<'a> WorldEditor<'a> {
         let Some(entry) = self.signage().and_then(|s| s.registry.get(key)) else {
             return false;
         };
+        // The inner corners of a folded display share frame cells.
+        if self.format == WorldFormat::BedrockMcWorld {
+            return false;
+        }
         (0..entry.rows as i32).all(|r| {
             (0..entry.cols as i32).all(|c| {
                 let (hx, hy, hz, facing) = Self::folded_tile(top_left, right, c, r);
@@ -2358,6 +2373,7 @@ impl<'a> WorldEditor<'a> {
                     && !self.is_region_flushed(fx, fz)
                     && fy - self.get_absolute_y(fx, 0, fz) >= 1
                     && self.cell_is_open(fx, fy, fz)
+                    && self.frame_slot_free(fx, fy, fz, facing)
             })
         })
     }
@@ -3515,7 +3531,17 @@ impl<'a> WorldEditor<'a> {
         );
     }
 
-    /// Wall sign with white text, used where the bundled font lacks the glyphs. Java only.
+    /// One exposed face. Street posts check all their faces before building the shaft.
+    pub(crate) fn sign_face_fits(&self, bx: i32, y: i32, bz: i32, facing: i8) -> bool {
+        let (x, y, z) = Self::decal_frame_cell(bx, y, bz, facing);
+        self.xzbbox.contains(&XZPoint::new(x, z))
+            && !self.is_region_flushed(x, z)
+            && y > self.get_absolute_y(x, 0, z)
+            && self.cell_is_open(x, y, z)
+            && !self.cell_has_frame(x, y, z)
+    }
+
+    /// Use the game's own lettering when the bundled font lacks the glyphs.
     pub fn place_wall_sign(
         &mut self,
         bx: i32,
@@ -3524,25 +3550,20 @@ impl<'a> WorldEditor<'a> {
         facing: i8,
         lines: &[&str],
     ) -> bool {
-        if self.format != WorldFormat::JavaAnvil || !(2..=5).contains(&facing) {
+        if self.format.is_sandbox()
+            || !(2..=5).contains(&facing)
+            || !self.sign_face_fits(bx, abs_y, bz, facing)
+        {
             return false;
         }
         let (fx, fy, fz) = Self::decal_frame_cell(bx, abs_y, bz, facing);
-        if !self.xzbbox.contains(&XZPoint::new(fx, fz)) || self.is_region_flushed(fx, fz) {
-            return false;
-        }
-        if fy - self.get_absolute_y(fx, 0, fz) < 1 || !self.cell_is_open(fx, fy, fz) {
-            return false;
-        }
         let facing_name = match facing {
             3 => "south",
             4 => "west",
             5 => "east",
             _ => "north",
         };
-        let be = Self::sign_block_entity(fx, fy, fz, lines, "white", false);
-        self.insert_block_entity(fx, fz, be);
-        self.set_block_with_properties_absolute(
+        if !self.try_set_block_with_properties_absolute(
             BlockWithProperties::new(
                 SPRUCE_WALL_SIGN,
                 Some(fastnbt::nbt!({ "facing": facing_name, "waterlogged": "false" })),
@@ -3552,7 +3573,15 @@ impl<'a> WorldEditor<'a> {
             fz,
             None,
             Some(&[]),
-        );
+        ) {
+            return false;
+        }
+        let be = if self.format == WorldFormat::BedrockMcWorld {
+            bedrock_entities::wall_sign(fx, fy, fz, lines)
+        } else {
+            Self::sign_block_entity(fx, fy, fz, lines, "white", false)
+        };
+        self.insert_block_entity(fx, fz, be);
         true
     }
 
@@ -4394,6 +4423,7 @@ impl<'a> WorldEditor<'a> {
         .with_mob_spawning(self.mob_spawning)
         .with_addon(self.bedrock_addon.take())
         .with_branding_map(self.branding_map_id)
+        .with_signage(self.signage.clone(), self.preview.clone())
         .with_rotation(self.rotation)
         .write_world(&self.world, self.xzbbox, &self.llbbox)
     }
@@ -4937,6 +4967,7 @@ mod eviction_guard_tests {
         editor.set_block_absolute(SMOOTH_STONE, 20, 5, 22, None, None);
         assert!(editor.place_map_decal_ex(20, 5, 20, 3, 7, 0, false, false));
         assert!(editor.place_map_decal_ex(20, 5, 22, 2, 8, 0, false, false));
+        assert!(!editor.place_map_decal_ex(20, 5, 22, 2, 9, 0, false, false));
 
         let mut uuids: Vec<Vec<i32>> = Vec::new();
         for region in editor.world.regions.values() {

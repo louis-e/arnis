@@ -257,19 +257,22 @@ impl Canvas {
         out
     }
 
+    /// One Bedrock locked map, with the same transparent margins as Java.
+    pub fn tile_rgba(&self, col: u32, row: u32) -> Vec<u8> {
+        image::RgbaImage::from_fn(TILE, TILE, |x, y| self.rgba(col * TILE + x, row * TILE + y))
+            .into_raw()
+    }
+
+    fn rgba(&self, x: u32, y: u32) -> image::Rgba<u8> {
+        let id = self.get(x as i32, y as i32);
+        let (r, g, b) = map_color_rgb(id);
+        image::Rgba([r, g, b, if id == TRANSPARENT { 0 } else { 255 }])
+    }
+
     /// Whole canvas as an RGBA image (debug/preview helper).
     #[allow(dead_code)]
     pub fn to_rgba(&self) -> RgbaImage {
-        let mut img = RgbaImage::new(self.w, self.h);
-        for y in 0..self.h {
-            for x in 0..self.w {
-                let id = self.get(x as i32, y as i32);
-                let (r, g, b) = map_color_rgb(id);
-                let a = if id == TRANSPARENT { 0 } else { 255 };
-                img.put_pixel(x, y, image::Rgba([r, g, b, a]));
-            }
-        }
-        img
+        RgbaImage::from_fn(self.w, self.h, |x, y| self.rgba(x, y))
     }
 }
 

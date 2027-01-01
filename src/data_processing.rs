@@ -1477,7 +1477,7 @@ pub fn generate_world_with_options(
     );
 
     // Signage pre-pass: every decal the world needs gets its map id now, so the tile
-    // threads only read the registry. Java only; other formats keep banner fallbacks.
+    // threads only read the registry. Both Minecraft editions use the same artwork.
     let signage_start = args.benchmark.then(std::time::Instant::now);
     // Maps continue after the world's own: a new world's start at FIRST_MAP_ID, a world
     // generated into again after its last. The preview and branding maps come first.
@@ -1520,21 +1520,21 @@ pub fn generate_world_with_options(
             (job.min().lng() + job.max().lng()) / 2.0,
         )
     };
-    let mut signage_ctx: Option<Arc<signage::SignageContext>> =
-        (world_format == WorldFormat::JavaAnvil && args.signage.enabled())
-            .then(|| {
-                signage::build_context(
-                    &elements,
-                    args,
-                    llbbox,
-                    first_decal_id,
-                    sign_region,
-                    guide_style,
-                    &xzbbox,
-                )
-            })
-            .transpose()?
-            .map(Arc::new);
+    let mut signage_ctx: Option<Arc<signage::SignageContext>> = (!world_format.is_sandbox()
+        && args.signage.enabled())
+    .then(|| {
+        signage::build_context(
+            &elements,
+            args,
+            llbbox,
+            first_decal_id,
+            sign_region,
+            guide_style,
+            &xzbbox,
+        )
+    })
+    .transpose()?
+    .map(Arc::new);
     if let (Some(t), Some(_)) = (signage_start, signage_ctx.as_ref()) {
         eprintln!("[BENCHMARK] signage_prepass_ms={}", t.elapsed().as_millis());
     }
@@ -3829,14 +3829,17 @@ pub fn generate_world_with_options(
     }
 
     if let Some(ctx) = &signage_ctx {
-        let t = args.benchmark.then(std::time::Instant::now);
-        let local_map = preview.as_deref().filter(|_| wants_local_maps);
-        match crate::map_item::write_decal_maps(&output_path, &ctx.registry, local_map) {
-            Ok(n) => println!("Wrote {n} signage map tiles."),
-            Err(e) => eprintln!("Warning: Failed to create signage maps: {e}"),
-        }
-        if let Some(t) = t {
-            eprintln!("[BENCHMARK] signage_maps_ms={}", t.elapsed().as_millis());
+        // Bedrock writes these into LevelDB alongside the chunks.
+        if world_format == WorldFormat::JavaAnvil {
+            let t = args.benchmark.then(std::time::Instant::now);
+            let local_map = preview.as_deref().filter(|_| wants_local_maps);
+            match crate::map_item::write_decal_maps(&output_path, &ctx.registry, local_map) {
+                Ok(n) => println!("Wrote {n} signage map tiles."),
+                Err(e) => eprintln!("Warning: Failed to create signage maps: {e}"),
+            }
+            if let Some(t) = t {
+                eprintln!("[BENCHMARK] signage_maps_ms={}", t.elapsed().as_millis());
+            }
         }
         println!("{}", ctx.summary(args.debug));
     }

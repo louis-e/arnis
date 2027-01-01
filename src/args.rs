@@ -391,7 +391,7 @@ pub struct Args {
     #[arg(long = "mob-spawning", value_enum, default_value_t = MobSpawning::Off)]
     pub mob_spawning: MobSpawning,
 
-    /// Readable image signs, Java only. `basic` covers public signage: street names,
+    /// Readable image signs for Java and Bedrock. `basic` covers public signage: street names,
     /// traffic signs, transit stops, information boards and billboards. `full` adds
     /// building signage: shop name plates, house numbers and crossing signs.
     #[arg(long, value_enum, default_value_t = SignageLevel::Basic)]
