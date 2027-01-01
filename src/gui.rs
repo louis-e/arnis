@@ -3413,6 +3413,7 @@ fn gui_start_generation(
                 bbox: Some(bbox),
                 polygon: Vec::new(),
                 polygon_file: None,
+                export_selection: None,
                 shapes,
                 file: None,
                 save_json_file: None,
