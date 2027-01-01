@@ -25,8 +25,6 @@ Additionally, you can customize various generation settings, such as world scale
 
 Full documentation is available in the [GitHub Wiki](https://github.com/louis-e/arnis/wiki/), covering topics such as generation settings, command line usage, technical explanations, FAQs and contribution guidelines.
 
-See [Minecraft world templates and packs](assets/minecraft/README.md) for how Arnis creates Java and Bedrock saves.
-
 [backgroundvid.webm](https://github.com/user-attachments/assets/420acc19-a850-418e-8397-1a45b05582ab)
 
 ## :trophy: Open Source
