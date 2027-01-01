@@ -4,11 +4,10 @@ use crate::block_definitions::Block;
 use crate::coordinate_system::cartesian::{XZBBox, XZPoint};
 use crate::world_editor::{BlockStorage, RegionToModify, SectionToModify};
 use fnv::FnvHashMap;
-use image::codecs::png::{CompressionType, FilterType, PngEncoder};
 use image::{Rgb, Rgba, RgbaImage};
 use once_cell::sync::Lazy;
 use std::cmp::Reverse;
-use std::io::BufWriter;
+use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
@@ -130,6 +129,8 @@ pub struct PreviewAccumulator {
     /// Region writers finish before the first reader takes the frame.
     frame: Mutex<Option<Frame>>,
     image: OnceLock<RgbaImage>,
+    /// Highest sampled Y per output pixel (see HEIGHT_ZERO), for the relief.
+    heights: Option<Mutex<Vec<u16>>>,
     /// A drawn outline: columns outside it stay unsampled, so the rectangle around it stays clear.
     outline: Option<XZBBox>,
 }
@@ -139,8 +140,16 @@ impl PreviewAccumulator {
         Self::new_capped(xzbbox, MAX_OUTPUT_SIDE)
     }
 
-    // Smaller caps keep the frame cheap when only a low-res consumer (map item) needs it.
     pub fn new_capped(xzbbox: &XZBBox, max_side: u32) -> Self {
+        Self::with_relief(xzbbox, max_side, true)
+    }
+
+    /// Map items and local signs use the flat colors. No height buffer is needed.
+    pub(crate) fn for_maps(xzbbox: &XZBBox, max_side: u32) -> Self {
+        Self::with_relief(xzbbox, max_side, false)
+    }
+
+    fn with_relief(xzbbox: &XZBBox, max_side: u32, relief: bool) -> Self {
         let width = (xzbbox.max_x() - xzbbox.min_x() + 1) as u32;
         let height = (xzbbox.max_z() - xzbbox.min_z() + 1) as u32;
         let step = width.max(height).div_ceil(max_side.max(1)).max(1);
@@ -165,6 +174,7 @@ impl PreviewAccumulator {
             shade_half_band: shade_band as f32 / 2.0,
             frame: Mutex::new(Some(Frame::new(out_w, out_h, step))),
             image: OnceLock::new(),
+            heights: relief.then(|| Mutex::new(vec![0; out_w as usize * out_h as usize])),
             outline: xzbbox.outline().is_some().then(|| xzbbox.clone()),
         }
     }
@@ -186,6 +196,7 @@ impl PreviewAccumulator {
         let pw = ((x1 - self.min_x) as u32 / self.step - px0 + 1) as usize;
         let ph = ((z1 - self.min_z) as u32 / self.step - pz0 + 1) as usize;
         let mut local = Frame::new(pw as u32, ph as u32, self.step);
+        let mut tops = self.heights.as_ref().map(|_| vec![0u16; pw * ph]);
 
         for ((chunk_x, chunk_z), chunk) in region.chunks.iter() {
             let cbx = base_x + chunk_x * 16;
@@ -227,8 +238,22 @@ impl PreviewAccumulator {
                         );
                         let px = (wx - self.min_x) as u32 / self.step;
                         let pz = (wz - self.min_z) as u32 / self.step;
-                        local.sample((pz - pz0) as usize * pw + (px - px0) as usize, c);
+                        let i = (pz - pz0) as usize * pw + (px - px0) as usize;
+                        local.sample(i, c);
+                        if let Some(tops) = &mut tops {
+                            tops[i] = tops[i].max((y + HEIGHT_ZERO).clamp(0, 65535) as u16);
+                        }
                     }
+                }
+            }
+        }
+
+        if let (Some(heights), Some(tops)) = (&self.heights, tops) {
+            let mut heights = heights.lock().unwrap();
+            for (row, src) in tops.chunks_exact(pw).enumerate() {
+                let start = (pz0 as usize + row) * self.out_w as usize + px0 as usize;
+                for (dst, src) in heights[start..start + pw].iter_mut().zip(src) {
+                    *dst = (*dst).max(*src);
                 }
             }
         }
@@ -279,62 +304,111 @@ impl PreviewAccumulator {
         })
     }
 
-    pub fn finalize(&self, output_path: &Path) -> Result<PathBuf, String> {
-        write_png(self.render_image(), output_path)
+    /// Shade only the exported pixels, leaving the shared image flat for in-game maps.
+    /// The north-west neighbour is always sampled in the generated world's coordinates.
+    fn shaded(&self, image: &RgbaImage, heights: Option<&[u16]>, x: u32, z: u32) -> Rgba<u8> {
+        let mut px = *image.get_pixel(x, z);
+        let Some(heights) = heights else { return px };
+        if px[3] == 0 || x == 0 || z == 0 || image.get_pixel(x - 1, z - 1)[3] == 0 {
+            return px;
+        }
+        let w = self.out_w as usize;
+        let i = z as usize * w + x as usize;
+        let previous = heights[i - w - 1];
+        if heights[i] == previous {
+            return px;
+        }
+        let rise = (f32::from(heights[i]) - f32::from(previous)) / self.step as f32;
+        let light = 1.0 + (rise * 0.08).clamp(-0.28, 0.18);
+        for c in &mut px.0[..3] {
+            *c = (f32::from(*c) * light).min(255.0) as u8;
+        }
+        px
     }
 
-    /// The preview of a world turned by `angle` laid back onto its unturned area `pre`, so it
-    /// sits on the map: each pixel takes the colour at its turned place.
+    /// Averages the samples and writes the PNG; unsampled pixels stay transparent.
+    pub fn finalize(&self, output_path: &Path) -> Result<PathBuf, String> {
+        self.write_png(output_path, None)
+    }
+
+    /// Lay a rotated world's preview back onto its unturned area.
     pub fn finalize_turned(
         &self,
         output_path: &Path,
         angle: f64,
         pre: &XZBBox,
     ) -> Result<PathBuf, String> {
-        let img = self.unturned_image(angle, pre);
-        write_png(&img, output_path)
+        self.write_png(output_path, Some((angle, pre)))
     }
 
-    fn unturned_image(&self, angle: f64, pre: &XZBBox) -> RgbaImage {
-        let turned = self.render_image();
+    /// Write one scanline at a time. Neither shading nor unturning needs another
+    /// full image. Keeping the samples intact also allows retrying a failed write.
+    fn write_png(&self, path: &Path, turn: Option<(f64, &XZBBox)>) -> Result<PathBuf, String> {
+        let file =
+            std::fs::File::create(path).map_err(|e| format!("Failed to create map image: {e}"))?;
         let step = self.step as i32;
-        let w = ((pre.max_x() - pre.min_x()) / step + 1) as u32;
-        let h = ((pre.max_z() - pre.min_z()) / step + 1) as u32;
-        let mut img = RgbaImage::from_pixel(w, h, Rgba([255, 255, 255, 0]));
-        for v in 0..h {
-            for u in 0..w {
-                let x = pre.min_x() + u as i32 * step + step / 2;
-                let z = pre.min_z() + v as i32 * step + step / 2;
-                if !pre.contains(&XZPoint::new(x, z)) {
-                    continue;
-                }
-                let (rx, rz) = crate::map_transformation::rotate::rotate_xz_point(x, z, angle, pre);
-                let (px, pz) = ((rx - self.min_x) / step, (rz - self.min_z) / step);
-                if rx >= self.min_x
-                    && rz >= self.min_z
-                    && (px as u32) < self.out_w
-                    && (pz as u32) < self.out_h
-                {
-                    img.put_pixel(u, v, *turned.get_pixel(px as u32, pz as u32));
-                }
+        let (w, h) = match turn {
+            None => (self.out_w, self.out_h),
+            Some((_, pre)) => (
+                ((pre.max_x() - pre.min_x()) / step + 1) as u32,
+                ((pre.max_z() - pre.min_z()) / step + 1) as u32,
+            ),
+        };
+        let flat = self.render_image();
+        let heights = self.heights.as_ref().map(|h| h.lock().unwrap());
+        let heights = heights.as_deref().map(Vec::as_slice);
+        let pixel = |u: u32, v: u32| {
+            let Some((angle, pre)) = turn else {
+                return self.shaded(flat, heights, u, v);
+            };
+            let x = pre.min_x() + u as i32 * step + step / 2;
+            let z = pre.min_z() + v as i32 * step + step / 2;
+            if !pre.contains(&XZPoint::new(x, z)) {
+                return CLEAR;
             }
-        }
-        img
+            let (rx, rz) = crate::map_transformation::rotate::rotate_xz_point(x, z, angle, pre);
+            if rx < self.min_x || rz < self.min_z || rx > self.max_x || rz > self.max_z {
+                return CLEAR;
+            }
+            self.shaded(
+                flat,
+                heights,
+                ((rx - self.min_x) / step) as u32,
+                ((rz - self.min_z) / step) as u32,
+            )
+        };
+        encode_rows(file, w, h, pixel).map_err(|e| format!("Failed to save map image: {e}"))?;
+        Ok(path.to_path_buf())
     }
 }
 
-fn write_png(img: &RgbaImage, output_path: &Path) -> Result<PathBuf, String> {
-    let file = std::fs::File::create(output_path)
-        .map_err(|e| format!("Failed to create map image: {e}"))?;
-    let encoder = PngEncoder::new_with_quality(
-        BufWriter::new(file),
-        CompressionType::Default,
-        FilterType::Adaptive,
-    );
-    img.write_with_encoder(encoder)
-        .map_err(|e| format!("Failed to save map image: {e}"))?;
-    Ok(output_path.to_path_buf())
+fn encode_rows(
+    file: impl Write,
+    width: u32,
+    height: u32,
+    pixel: impl Fn(u32, u32) -> Rgba<u8>,
+) -> Result<(), png::EncodingError> {
+    let mut encoder = png::Encoder::new(BufWriter::new(file), width, height);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    // Adjacent rows of a top-down block map usually repeat. Delta-code against
+    // the row above without trying every PNG filter for each scanline.
+    encoder.set_filter(png::Filter::Up);
+    let mut writer = encoder.write_header()?;
+    let mut stream = writer.stream_writer()?;
+    let mut row = vec![[0; 4]; width as usize];
+    for v in 0..height {
+        for (u, bytes) in row.iter_mut().enumerate() {
+            *bytes = pixel(u as u32, v).0;
+        }
+        stream.write_all(row.as_flattened())?;
+    }
+    stream.finish()?;
+    writer.finish()
 }
+
+/// Added to a world Y to keep it positive in the frame.
+const HEIGHT_ZERO: i32 = 4096;
 
 /// Topmost non-transparent block color and world Y, sections pre-sorted by Y descending.
 fn top_block_color(sections: &[(i8, &SectionToModify)], x: u8, z: u8) -> Option<(Rgb<u8>, i32)> {
@@ -525,35 +599,206 @@ fn get_fallback_color(name: &str) -> Rgb<u8> {
 /// Returns a mapping of common block names to RGB colors (without minecraft: prefix)
 fn get_block_colors() -> FnvHashMap<&'static str, Rgb<u8>> {
     FnvHashMap::from_iter([
+        ("acacia_trapdoor", Rgb([160, 89, 54])),
+        ("amethyst_cluster", Rgb([173, 136, 210])),
+        ("andesite_slab", Rgb([137, 137, 138])),
+        ("andesite_stairs", Rgb([137, 137, 138])),
+        ("andesite_wall", Rgb([137, 138, 137])),
+        ("bamboo_stairs", Rgb([196, 175, 82])),
+        ("birch_fence_gate", Rgb([193, 179, 125])),
+        ("brown_mushroom_block", Rgb([149, 112, 81])),
+        ("budding_amethyst", Rgb([142, 105, 191])),
+        ("cherry_slab", Rgb([227, 180, 174])),
+        ("cherry_stairs", Rgb([227, 180, 174])),
+        ("chiseled_bookshelf", Rgb([179, 146, 90])),
+        ("chiseled_deepslate", Rgb([57, 57, 58])),
+        ("chiseled_polished_blackstone", Rgb([57, 53, 62])),
+        ("chiseled_tuff", Rgb([97, 101, 94])),
+        ("chiseled_tuff_bricks", Rgb([113, 115, 108])),
+        ("cobbled_deepslate_slab", Rgb([81, 81, 83])),
+        ("cobbled_deepslate_stairs", Rgb([81, 81, 83])),
+        ("crimson_slab", Rgb([105, 50, 73])),
+        ("crimson_stairs", Rgb([105, 50, 73])),
+        ("dark_oak_fence_gate", Rgb([69, 46, 21])),
+        ("daylight_detector", Rgb([150, 136, 118])),
+        ("decorated_pot", Rgb([152, 94, 68])),
+        ("deepslate_brick_stairs", Rgb([75, 75, 75])),
+        ("deepslate_coal_ore", Rgb([81, 81, 82])),
+        ("deepslate_copper_ore", Rgb([101, 98, 93])),
+        ("deepslate_diamond_ore", Rgb([91, 120, 118])),
+        ("deepslate_gold_ore", Rgb([132, 114, 86])),
+        ("deepslate_iron_ore", Rgb([117, 106, 99])),
+        ("deepslate_lapis_ore", Rgb([87, 95, 127])),
+        ("deepslate_tile_slab", Rgb([57, 57, 58])),
+        ("deepslate_tile_stairs", Rgb([57, 57, 58])),
+        ("deepslate_tile_wall", Rgb([60, 60, 60])),
+        ("diorite_stairs", Rgb([192, 192, 193])),
+        ("diorite_wall", Rgb([194, 194, 194])),
+        ("dispenser", Rgb([114, 114, 114])),
+        ("granite_stairs", Rgb([152, 106, 89])),
+        ("jungle_fence", Rgb([161, 117, 83])),
+        ("jungle_slab", Rgb([163, 118, 84])),
+        ("jungle_stairs", Rgb([163, 118, 84])),
+        ("jungle_trapdoor", Rgb([157, 114, 80])),
+        ("large_amethyst_bud", Rgb([172, 139, 206])),
+        ("lodestone", Rgb([149, 151, 156])),
+        ("magma_block", Rgb([160, 77, 35])),
+        ("mangrove_slab", Rgb([119, 57, 50])),
+        ("mangrove_stairs", Rgb([119, 57, 50])),
+        ("medium_amethyst_bud", Rgb([169, 130, 205])),
+        ("nether_wart_block", Rgb([117, 9, 9])),
+        ("oak_fence_gate", Rgb([167, 133, 81])),
+        ("oxidized_copper_trapdoor", Rgb([85, 164, 134])),
+        ("pale_oak_fence", Rgb([228, 219, 217])),
+        ("pale_oak_trapdoor", Rgb([232, 223, 221])),
+        ("pointed_dripstone", Rgb([138, 111, 95])),
+        ("polished_andesite_slab", Rgb([134, 137, 136])),
+        ("polished_andesite_stairs", Rgb([134, 137, 136])),
+        ("polished_blackstone_slab", Rgb([55, 51, 61])),
+        ("polished_deepslate_slab", Rgb([76, 76, 76])),
+        ("polished_deepslate_stairs", Rgb([76, 76, 76])),
+        ("polished_deepslate_wall", Rgb([76, 76, 77])),
+        ("polished_diorite_slab", Rgb([197, 196, 198])),
+        ("polished_diorite_stairs", Rgb([197, 196, 198])),
+        ("polished_granite_slab", Rgb([156, 109, 92])),
+        ("polished_granite_stairs", Rgb([156, 109, 92])),
+        ("polished_tuff", Rgb([99, 105, 101])),
+        ("red_glazed_terracotta", Rgb([184, 67, 59])),
+        ("red_mushroom_block", Rgb([201, 57, 56])),
+        ("scaffolding", Rgb([173, 137, 75])),
+        ("sculk_catalyst", Rgb([20, 48, 54])),
+        ("sculk_sensor", Rgb([20, 72, 86])),
+        ("sculk_shrieker", Rgb([69, 82, 74])),
+        ("sculk_vein", Rgb([11, 60, 69])),
+        ("small_amethyst_bud", Rgb([136, 103, 195])),
+        ("smooth_red_sandstone_slab", Rgb([182, 98, 32])),
+        ("spore_blossom", Rgb([213, 102, 165])),
+        ("spruce_fence_gate", Rgb([116, 87, 49])),
+        ("stripped_warped_hyphae", Rgb([58, 151, 148])),
+        ("tuff_bricks", Rgb([101, 105, 98])),
+        ("vault", Rgb([64, 78, 86])),
+        ("warped_slab", Rgb([45, 109, 104])),
+        ("warped_stairs", Rgb([45, 109, 104])),
+        ("warped_trapdoor", Rgb([48, 123, 116])),
+        ("waxed_chiseled_copper", Rgb([186, 103, 77])),
+        ("waxed_copper_block", Rgb([194, 109, 82])),
+        ("waxed_copper_bulb", Rgb([164, 92, 65])),
+        ("waxed_copper_grate", Rgb([194, 109, 81])),
+        ("waxed_cut_copper", Rgb([193, 109, 83])),
+        ("waxed_cut_copper_slab", Rgb([193, 109, 83])),
+        ("waxed_cut_copper_stairs", Rgb([193, 109, 83])),
+        ("waxed_exposed_chiseled_copper", Rgb([158, 120, 102])),
+        ("waxed_exposed_copper", Rgb([163, 126, 105])),
+        ("waxed_exposed_copper_bulb", Rgb([142, 110, 93])),
+        ("waxed_exposed_copper_grate", Rgb([164, 127, 106])),
+        ("waxed_exposed_cut_copper", Rgb([158, 123, 103])),
+        ("waxed_exposed_cut_copper_slab", Rgb([158, 123, 103])),
+        ("waxed_exposed_cut_copper_stairs", Rgb([158, 123, 103])),
+        ("waxed_oxidized_chiseled_copper", Rgb([85, 165, 135])),
+        ("waxed_oxidized_copper", Rgb([84, 165, 135])),
+        ("waxed_oxidized_copper_bulb", Rgb([73, 139, 115])),
+        ("waxed_oxidized_copper_grate", Rgb([84, 164, 134])),
+        ("waxed_oxidized_copper_trapdoor", Rgb([85, 164, 134])),
+        ("waxed_oxidized_cut_copper", Rgb([82, 157, 129])),
+        ("waxed_oxidized_cut_copper_slab", Rgb([82, 157, 129])),
+        ("waxed_oxidized_cut_copper_stairs", Rgb([82, 157, 129])),
+        ("waxed_weathered_copper_bulb", Rgb([95, 132, 103])),
+        ("waxed_weathered_cut_copper_slab", Rgb([111, 147, 110])),
         ("grass_block", Rgb([86, 125, 70])),
+        ("poplar_planks", Rgb([151, 139, 128])),
+        ("cinnabar_bricks", Rgb([151, 58, 56])),
+        ("sulfur_bricks", Rgb([188, 171, 92])),
+        ("polished_sulfur", Rgb([189, 173, 92])),
+        ("resin_bricks", Rgb([208, 95, 29])),
+        ("waxed_weathered_cut_copper", Rgb([111, 147, 110])),
+        ("packed_mud", Rgb([143, 107, 80])),
+        ("stripped_birch_log", Rgb([192, 173, 118])),
+        ("stripped_poplar_log", Rgb([152, 140, 130])),
+        ("stripped_jungle_log", Rgb([166, 124, 83])),
+        ("stripped_oak_log", Rgb([162, 131, 79])),
+        ("stripped_cherry_log", Rgb([221, 167, 160])),
+        ("stripped_pale_oak_log", Rgb([236, 228, 226])),
+        ("white_concrete_stairs", Rgb([207, 213, 214])),
+        ("white_concrete_slab", Rgb([207, 213, 214])),
+        ("light_gray_concrete_stairs", Rgb([125, 125, 115])),
+        ("light_gray_concrete_slab", Rgb([125, 125, 115])),
+        ("gray_concrete_stairs", Rgb([55, 58, 62])),
+        ("gray_concrete_slab", Rgb([55, 58, 62])),
+        ("black_concrete_stairs", Rgb([8, 10, 15])),
+        ("black_concrete_slab", Rgb([8, 10, 15])),
+        ("blue_concrete_stairs", Rgb([45, 47, 143])),
+        ("blue_concrete_slab", Rgb([45, 47, 143])),
+        ("light_blue_concrete_stairs", Rgb([36, 137, 199])),
+        ("light_blue_concrete_slab", Rgb([36, 137, 199])),
+        ("cyan_concrete_stairs", Rgb([21, 119, 136])),
+        ("cyan_concrete_slab", Rgb([21, 119, 136])),
+        ("green_concrete_stairs", Rgb([73, 91, 36])),
+        ("green_concrete_slab", Rgb([73, 91, 36])),
+        ("red_concrete_stairs", Rgb([142, 33, 33])),
+        ("red_concrete_slab", Rgb([142, 33, 33])),
+        ("brown_concrete_stairs", Rgb([96, 60, 32])),
+        ("brown_concrete_slab", Rgb([96, 60, 32])),
+        ("orange_concrete_stairs", Rgb([224, 97, 1])),
+        ("orange_concrete_slab", Rgb([224, 97, 1])),
+        ("yellow_concrete_stairs", Rgb([241, 175, 21])),
+        ("yellow_concrete_slab", Rgb([241, 175, 21])),
+        ("pink_concrete_stairs", Rgb([214, 101, 143])),
+        ("pink_concrete_slab", Rgb([214, 101, 143])),
+        ("lime_concrete_stairs", Rgb([94, 169, 25])),
+        ("lime_concrete_slab", Rgb([94, 169, 25])),
+        ("magenta_concrete_stairs", Rgb([169, 48, 159])),
+        ("magenta_concrete_slab", Rgb([169, 48, 159])),
+        ("purple_concrete_stairs", Rgb([100, 32, 156])),
+        ("purple_concrete_slab", Rgb([100, 32, 156])),
+        ("poplar_stairs", Rgb([151, 139, 128])),
+        ("poplar_slab", Rgb([151, 139, 128])),
+        ("cinnabar_brick_stairs", Rgb([151, 58, 56])),
+        ("cinnabar_brick_slab", Rgb([151, 58, 56])),
+        ("sulfur_brick_stairs", Rgb([188, 171, 92])),
+        ("sulfur_brick_slab", Rgb([188, 171, 92])),
+        ("polished_sulfur_stairs", Rgb([189, 173, 92])),
+        ("polished_sulfur_slab", Rgb([189, 173, 92])),
+        ("resin_brick_stairs", Rgb([208, 95, 29])),
+        ("resin_brick_slab", Rgb([208, 95, 29])),
+        ("acacia_stairs", Rgb([169, 91, 51])),
+        ("acacia_slab", Rgb([169, 91, 51])),
+        ("waxed_weathered_cut_copper_stairs", Rgb([111, 147, 110])),
+        ("pale_oak_stairs", Rgb([229, 219, 218])),
+        ("pale_oak_slab", Rgb([229, 219, 218])),
+        ("smooth_red_sandstone_stairs", Rgb([182, 98, 32])),
+        ("tuff_stairs", Rgb([111, 111, 105])),
+        ("tuff_slab", Rgb([111, 111, 105])),
+        ("tuff_brick_stairs", Rgb([101, 105, 98])),
+        ("tuff_brick_slab", Rgb([101, 105, 98])),
+        ("polished_tuff_stairs", Rgb([99, 105, 101])),
         ("short_grass", Rgb([86, 125, 70])),
         ("tall_grass", Rgb([86, 125, 70])),
-        ("dirt", Rgb([139, 90, 43])),
-        ("coarse_dirt", Rgb([119, 85, 59])),
-        ("podzol", Rgb([91, 63, 24])),
+        ("dirt", Rgb([138, 99, 70])),
+        ("coarse_dirt", Rgb([125, 90, 63])),
+        ("podzol", Rgb([95, 65, 24])),
         ("rooted_dirt", Rgb([144, 103, 76])),
         ("mud", Rgb([60, 57, 61])),
         ("stone", Rgb([128, 128, 128])),
-        ("granite", Rgb([149, 108, 91])),
-        ("polished_granite", Rgb([154, 112, 98])),
-        ("diorite", Rgb([189, 188, 189])),
-        ("polished_diorite", Rgb([195, 195, 195])),
+        ("granite", Rgb([152, 106, 89])),
+        ("polished_granite", Rgb([156, 109, 92])),
+        ("diorite", Rgb([192, 192, 193])),
+        ("polished_diorite", Rgb([197, 196, 198])),
         ("andesite", Rgb([136, 136, 137])),
         ("polished_andesite", Rgb([132, 135, 134])),
-        ("deepslate", Rgb([72, 72, 73])),
-        ("cobbled_deepslate", Rgb([77, 77, 80])),
-        ("polished_deepslate", Rgb([72, 72, 73])),
-        ("deepslate_bricks", Rgb([70, 70, 71])),
-        ("deepslate_tiles", Rgb([54, 54, 55])),
+        ("deepslate", Rgb([89, 89, 91])),
+        ("cobbled_deepslate", Rgb([81, 81, 83])),
+        ("polished_deepslate", Rgb([76, 76, 76])),
+        ("deepslate_bricks", Rgb([75, 75, 75])),
+        ("deepslate_tiles", Rgb([57, 57, 58])),
         ("calcite", Rgb([223, 224, 220])),
-        ("tuff", Rgb([108, 109, 102])),
+        ("tuff", Rgb([111, 111, 105])),
         ("polished_tuff_slab", Rgb([98, 104, 100])),
-        ("dripstone_block", Rgb([134, 107, 92])),
-        ("sand", Rgb([219, 211, 160])),
+        ("dripstone_block", Rgb([136, 110, 94])),
+        ("sand", Rgb([219, 208, 164])),
         ("red_sand", Rgb([190, 102, 33])),
         ("gravel", Rgb([131, 127, 126])),
         ("clay", Rgb([160, 166, 179])),
-        ("bedrock", Rgb([85, 85, 85])),
+        ("bedrock", Rgb([95, 95, 95])),
         ("water", Rgb([59, 86, 165])),
         ("ice", Rgb([145, 183, 253])),
         ("packed_ice", Rgb([141, 180, 250])),
@@ -561,53 +806,54 @@ fn get_block_colors() -> FnvHashMap<&'static str, Rgb<u8>> {
         ("snow", Rgb([249, 254, 254])),
         ("snow_block", Rgb([249, 254, 254])),
         ("powder_snow", Rgb([248, 253, 253])),
-        ("oak_log", Rgb([109, 85, 50])),
-        ("oak_planks", Rgb([162, 130, 78])),
-        ("oak_slab", Rgb([162, 130, 78])),
-        ("oak_stairs", Rgb([162, 130, 78])),
+        ("oak_log", Rgb([156, 126, 76])),
+        ("oak_planks", Rgb([165, 133, 81])),
+        ("oak_slab", Rgb([165, 133, 81])),
+        ("oak_stairs", Rgb([165, 133, 81])),
         ("oak_fence", Rgb([162, 130, 78])),
         ("oak_door", Rgb([162, 130, 78])),
-        ("spruce_log", Rgb([58, 37, 16])),
+        ("spruce_log", Rgb([111, 82, 48])),
         ("spruce_planks", Rgb([115, 85, 49])),
         ("spruce_slab", Rgb([115, 85, 49])),
         ("spruce_stairs", Rgb([115, 85, 49])),
         ("spruce_fence", Rgb([115, 85, 49])),
         ("spruce_door", Rgb([115, 85, 49])),
-        ("birch_log", Rgb([216, 215, 210])),
+        ("birch_log", Rgb([197, 183, 143])),
         ("birch_planks", Rgb([196, 179, 123])),
         ("birch_slab", Rgb([196, 179, 123])),
         ("birch_stairs", Rgb([196, 179, 123])),
-        ("birch_fence", Rgb([196, 179, 123])),
+        ("birch_fence", Rgb([192, 176, 122])),
         ("birch_door", Rgb([196, 179, 123])),
         ("stripped_birch_wood", Rgb([196, 176, 118])),
-        ("bone_block", Rgb([210, 206, 193])),
+        ("bone_block", Rgb([210, 207, 180])),
         ("crimson_door", Rgb([126, 59, 85])),
         ("candle", Rgb([229, 206, 163])),
         ("red_candle", Rgb([155, 38, 38])),
         ("campfire", Rgb([110, 82, 52])),
-        ("jungle_log", Rgb([85, 68, 25])),
-        ("jungle_planks", Rgb([160, 115, 81])),
-        ("acacia_log", Rgb([103, 96, 86])),
+        ("jungle_log", Rgb([155, 113, 76])),
+        ("jungle_planks", Rgb([163, 118, 84])),
+        ("acacia_log", Rgb([156, 89, 57])),
         ("acacia_planks", Rgb([168, 90, 50])),
-        ("dark_oak_log", Rgb([60, 46, 26])),
+        ("dark_oak_log", Rgb([69, 46, 23])),
         ("dark_oak_planks", Rgb([67, 43, 20])),
         ("dark_oak_slab", Rgb([67, 43, 20])),
         ("dark_oak_stairs", Rgb([67, 43, 20])),
         ("dark_oak_fence", Rgb([67, 43, 20])),
         ("dark_oak_door", Rgb([67, 43, 20])),
-        ("mangrove_log", Rgb([84, 66, 36])),
-        ("mangrove_wood", Rgb([84, 66, 36])),
-        ("mangrove_planks", Rgb([117, 54, 48])),
-        ("cherry_log", Rgb([54, 33, 44])),
+        ("mangrove_log", Rgb([104, 52, 43])),
+        ("mangrove_wood", Rgb([85, 68, 41])),
+        ("mangrove_planks", Rgb([119, 57, 50])),
+        ("cherry_log", Rgb([202, 156, 150])),
         ("cherry_planks", Rgb([226, 178, 172])),
         ("pale_oak_planks", Rgb([227, 217, 216])),
+        ("pale_oak_door", Rgb([227, 217, 216])),
         ("bamboo_block", Rgb([122, 129, 52])),
         ("bamboo_planks", Rgb([194, 175, 93])),
         ("bamboo_slab", Rgb([193, 173, 80])),
         ("crimson_stem", Rgb([92, 25, 29])),
-        ("crimson_planks", Rgb([101, 48, 70])),
+        ("crimson_planks", Rgb([105, 50, 73])),
         ("warped_stem", Rgb([58, 58, 77])),
-        ("warped_planks", Rgb([43, 104, 99])),
+        ("warped_planks", Rgb([45, 109, 104])),
         ("oak_leaves", Rgb([55, 95, 36])),
         ("spruce_leaves", Rgb([61, 99, 61])),
         ("birch_leaves", Rgb([80, 106, 47])),
@@ -622,28 +868,28 @@ fn get_block_colors() -> FnvHashMap<&'static str, Rgb<u8>> {
         ("stone_brick_slab", Rgb([122, 122, 122])),
         ("stone_brick_stairs", Rgb([122, 122, 122])),
         ("stone_brick_wall", Rgb([122, 122, 122])),
-        ("mossy_stone_bricks", Rgb([115, 121, 105])),
-        ("mossy_stone_brick_slab", Rgb([115, 121, 105])),
-        ("mossy_stone_brick_stairs", Rgb([115, 121, 105])),
-        ("mossy_stone_brick_wall", Rgb([115, 121, 105])),
+        ("mossy_stone_bricks", Rgb([118, 123, 110])),
+        ("mossy_stone_brick_slab", Rgb([118, 123, 110])),
+        ("mossy_stone_brick_stairs", Rgb([118, 123, 110])),
+        ("mossy_stone_brick_wall", Rgb([119, 123, 115])),
         ("cracked_stone_bricks", Rgb([118, 117, 118])),
-        ("chiseled_stone_bricks", Rgb([119, 119, 119])),
-        ("cobblestone", Rgb([128, 127, 127])),
-        ("cobblestone_slab", Rgb([128, 127, 127])),
-        ("cobblestone_stairs", Rgb([128, 127, 127])),
+        ("chiseled_stone_bricks", Rgb([122, 121, 122])),
+        ("cobblestone", Rgb([132, 131, 132])),
+        ("cobblestone_slab", Rgb([132, 131, 132])),
+        ("cobblestone_stairs", Rgb([132, 131, 132])),
         ("cobblestone_wall", Rgb([128, 127, 127])),
-        ("mossy_cobblestone", Rgb([110, 118, 94])),
-        ("mossy_cobblestone_slab", Rgb([110, 118, 94])),
-        ("mossy_cobblestone_stairs", Rgb([110, 118, 94])),
-        ("mossy_cobblestone_wall", Rgb([110, 118, 94])),
+        ("mossy_cobblestone", Rgb([114, 121, 103])),
+        ("mossy_cobblestone_slab", Rgb([114, 121, 103])),
+        ("mossy_cobblestone_stairs", Rgb([114, 121, 103])),
+        ("mossy_cobblestone_wall", Rgb([109, 118, 97])),
         ("stone_slab", Rgb([128, 128, 128])),
         ("stone_stairs", Rgb([128, 128, 128])),
         ("smooth_stone", Rgb([158, 158, 158])),
         ("smooth_stone_slab", Rgb([158, 158, 158])),
-        ("bricks", Rgb([150, 97, 83])),
-        ("brick_slab", Rgb([150, 97, 83])),
-        ("brick_stairs", Rgb([150, 97, 83])),
-        ("brick_wall", Rgb([150, 97, 83])),
+        ("bricks", Rgb([153, 101, 89])),
+        ("brick_slab", Rgb([153, 101, 89])),
+        ("brick_stairs", Rgb([153, 101, 89])),
+        ("brick_wall", Rgb([153, 102, 89])),
         ("mud_bricks", Rgb([137, 103, 79])),
         ("mud_brick_slab", Rgb([137, 103, 79])),
         ("mud_brick_stairs", Rgb([137, 103, 79])),
@@ -662,7 +908,7 @@ fn get_block_colors() -> FnvHashMap<&'static str, Rgb<u8>> {
         ("purple_terracotta", Rgb([118, 70, 86])),
         ("blue_terracotta", Rgb([74, 60, 91])),
         ("brown_terracotta", Rgb([77, 51, 36])),
-        ("brown_glazed_terracotta", Rgb([120, 106, 86])),
+        ("brown_glazed_terracotta", Rgb([137, 110, 96])),
         ("green_terracotta", Rgb([76, 83, 42])),
         ("red_terracotta", Rgb([143, 61, 47])),
         ("black_terracotta", Rgb([37, 23, 16])),
@@ -700,7 +946,7 @@ fn get_block_colors() -> FnvHashMap<&'static str, Rgb<u8>> {
         ("red_concrete_powder", Rgb([168, 54, 51])),
         ("black_concrete_powder", Rgb([25, 27, 32])),
         ("white_wool", Rgb([234, 236, 237])),
-        ("orange_wool", Rgb([241, 118, 20])),
+        ("orange_wool", Rgb([241, 119, 23])),
         ("magenta_wool", Rgb([190, 68, 179])),
         ("light_blue_wool", Rgb([58, 175, 217])),
         ("yellow_wool", Rgb([249, 198, 40])),
@@ -718,51 +964,51 @@ fn get_block_colors() -> FnvHashMap<&'static str, Rgb<u8>> {
         ("sandstone", Rgb([223, 214, 170])),
         ("sandstone_slab", Rgb([223, 214, 170])),
         ("sandstone_stairs", Rgb([223, 214, 170])),
-        ("sandstone_wall", Rgb([223, 214, 170])),
+        ("sandstone_wall", Rgb([217, 205, 159])),
         ("chiseled_sandstone", Rgb([223, 214, 170])),
-        ("cut_sandstone", Rgb([225, 217, 171])),
-        ("cut_sandstone_slab", Rgb([225, 217, 171])),
+        ("cut_sandstone", Rgb([224, 214, 171])),
+        ("cut_sandstone_slab", Rgb([224, 214, 171])),
         ("smooth_sandstone", Rgb([223, 214, 170])),
         ("smooth_sandstone_slab", Rgb([223, 214, 170])),
         ("smooth_sandstone_stairs", Rgb([223, 214, 170])),
-        ("red_sandstone", Rgb([186, 99, 29])),
+        ("red_sandstone", Rgb([182, 98, 32])),
         ("red_sandstone_slab", Rgb([186, 99, 29])),
         ("red_sandstone_stairs", Rgb([186, 99, 29])),
         ("red_sandstone_wall", Rgb([186, 99, 29])),
-        ("smooth_red_sandstone", Rgb([186, 99, 29])),
-        ("netherrack", Rgb([111, 54, 53])),
+        ("smooth_red_sandstone", Rgb([182, 98, 32])),
+        ("netherrack", Rgb([99, 41, 41])),
         ("fire", Rgb([228, 140, 40])),
-        ("cracked_deepslate_bricks", Rgb([64, 64, 65])),
-        ("cracked_deepslate_tiles", Rgb([52, 52, 52])),
-        ("cracked_polished_blackstone_bricks", Rgb([44, 37, 43])),
-        ("cracked_nether_bricks", Rgb([40, 20, 23])),
-        ("nether_bricks", Rgb([44, 21, 26])),
-        ("nether_brick_slab", Rgb([44, 21, 26])),
-        ("nether_brick_stairs", Rgb([44, 21, 26])),
+        ("cracked_deepslate_bricks", Rgb([69, 69, 70])),
+        ("cracked_deepslate_tiles", Rgb([55, 55, 55])),
+        ("cracked_polished_blackstone_bricks", Rgb([47, 43, 50])),
+        ("cracked_nether_bricks", Rgb([43, 21, 25])),
+        ("nether_bricks", Rgb([47, 23, 27])),
+        ("nether_brick_slab", Rgb([47, 23, 27])),
+        ("nether_brick_stairs", Rgb([47, 23, 27])),
         ("nether_brick_wall", Rgb([44, 21, 26])),
         ("nether_brick_fence", Rgb([44, 21, 26])),
-        ("red_nether_bricks", Rgb([69, 7, 9])),
-        ("red_nether_brick_slab", Rgb([69, 7, 9])),
-        ("red_nether_brick_stairs", Rgb([69, 7, 9])),
+        ("red_nether_bricks", Rgb([74, 11, 13])),
+        ("red_nether_brick_slab", Rgb([74, 11, 13])),
+        ("red_nether_brick_stairs", Rgb([74, 11, 13])),
         ("red_nether_brick_wall", Rgb([69, 7, 9])),
-        ("soul_sand", Rgb([81, 62, 51])),
+        ("soul_sand", Rgb([84, 65, 53])),
         ("soul_soil", Rgb([75, 57, 46])),
-        ("basalt", Rgb([73, 72, 77])),
-        ("polished_basalt", Rgb([88, 87, 91])),
-        ("smooth_basalt", Rgb([72, 72, 78])),
-        ("blackstone", Rgb([42, 36, 41])),
-        ("blackstone_slab", Rgb([42, 36, 41])),
-        ("blackstone_stairs", Rgb([42, 36, 41])),
-        ("blackstone_wall", Rgb([42, 36, 41])),
-        ("polished_blackstone", Rgb([53, 49, 56])),
-        ("polished_blackstone_bricks", Rgb([48, 43, 50])),
+        ("basalt", Rgb([86, 86, 89])),
+        ("polished_basalt", Rgb([103, 102, 103])),
+        ("smooth_basalt", Rgb([75, 75, 79])),
+        ("blackstone", Rgb([45, 40, 47])),
+        ("blackstone_slab", Rgb([45, 40, 47])),
+        ("blackstone_stairs", Rgb([45, 40, 47])),
+        ("blackstone_wall", Rgb([45, 40, 46])),
+        ("polished_blackstone", Rgb([55, 51, 61])),
+        ("polished_blackstone_bricks", Rgb([51, 46, 55])),
         ("polished_blackstone_brick_slab", Rgb([48, 43, 50])),
-        ("polished_blackstone_brick_stairs", Rgb([48, 43, 50])),
+        ("polished_blackstone_brick_stairs", Rgb([51, 46, 55])),
         ("polished_blackstone_brick_wall", Rgb([48, 43, 50])),
-        ("glowstone", Rgb([171, 131, 84])),
+        ("glowstone", Rgb([183, 150, 110])),
         ("shroomlight", Rgb([240, 146, 70])),
-        ("crying_obsidian", Rgb([32, 10, 60])),
-        ("obsidian", Rgb([15, 10, 24])),
+        ("crying_obsidian", Rgb([50, 17, 92])),
+        ("obsidian", Rgb([24, 17, 37])),
         ("end_stone", Rgb([219, 222, 158])),
         ("end_stone_bricks", Rgb([218, 224, 162])),
         ("end_stone_brick_slab", Rgb([218, 224, 162])),
@@ -772,27 +1018,27 @@ fn get_block_colors() -> FnvHashMap<&'static str, Rgb<u8>> {
         ("purpur_pillar", Rgb([171, 129, 171])),
         ("purpur_slab", Rgb([170, 126, 170])),
         ("purpur_stairs", Rgb([170, 126, 170])),
-        ("coal_ore", Rgb([105, 105, 105])),
-        ("iron_ore", Rgb([136, 130, 127])),
-        ("copper_ore", Rgb([124, 125, 120])),
-        ("gold_ore", Rgb([143, 140, 125])),
+        ("coal_ore", Rgb([111, 111, 110])),
+        ("iron_ore", Rgb([140, 131, 124])),
+        ("copper_ore", Rgb([129, 127, 122])),
+        ("gold_ore", Rgb([153, 139, 116])),
         ("redstone_ore", Rgb([133, 107, 107])),
         ("emerald_ore", Rgb([108, 136, 115])),
-        ("lapis_ore", Rgb([99, 112, 135])),
-        ("diamond_ore", Rgb([121, 141, 140])),
-        ("coal_block", Rgb([16, 15, 15])),
+        ("lapis_ore", Rgb([116, 121, 147])),
+        ("diamond_ore", Rgb([126, 146, 145])),
+        ("coal_block", Rgb([19, 18, 18])),
         ("iron_block", Rgb([220, 220, 220])),
-        ("copper_block", Rgb([192, 107, 79])),
-        ("gold_block", Rgb([246, 208, 62])),
+        ("copper_block", Rgb([194, 109, 82])),
+        ("gold_block", Rgb([247, 211, 69])),
         ("redstone_block", Rgb([170, 0, 0])),
         ("emerald_block", Rgb([42, 203, 88])),
-        ("lapis_block", Rgb([38, 67, 156])),
+        ("lapis_block", Rgb([31, 69, 141])),
         ("diamond_block", Rgb([97, 219, 213])),
-        ("netherite_block", Rgb([66, 61, 63])),
-        ("amethyst_block", Rgb([133, 97, 191])),
+        ("netherite_block", Rgb([68, 64, 66])),
+        ("amethyst_block", Rgb([140, 103, 194])),
         ("raw_iron_block", Rgb([166, 136, 107])),
         ("raw_copper_block", Rgb([154, 105, 79])),
-        ("raw_gold_block", Rgb([221, 169, 46])),
+        ("raw_gold_block", Rgb([224, 176, 62])),
         ("quartz_block", Rgb([235, 229, 222])),
         ("quartz_slab", Rgb([235, 229, 222])),
         ("quartz_stairs", Rgb([235, 229, 222])),
@@ -802,16 +1048,16 @@ fn get_block_colors() -> FnvHashMap<&'static str, Rgb<u8>> {
         ("quartz_bricks", Rgb([234, 229, 221])),
         ("quartz_pillar", Rgb([235, 230, 224])),
         ("chiseled_quartz_block", Rgb([231, 226, 218])),
-        ("prismarine", Rgb([76, 128, 113])),
-        ("prismarine_slab", Rgb([76, 128, 113])),
-        ("prismarine_stairs", Rgb([76, 128, 113])),
+        ("prismarine", Rgb([104, 164, 149])),
+        ("prismarine_slab", Rgb([104, 164, 149])),
+        ("prismarine_stairs", Rgb([104, 164, 149])),
         ("prismarine_wall", Rgb([76, 128, 113])),
-        ("prismarine_bricks", Rgb([99, 172, 158])),
-        ("prismarine_brick_slab", Rgb([99, 172, 158])),
-        ("prismarine_brick_stairs", Rgb([99, 172, 158])),
-        ("dark_prismarine", Rgb([51, 91, 75])),
-        ("dark_prismarine_slab", Rgb([51, 91, 75])),
-        ("dark_prismarine_stairs", Rgb([51, 91, 75])),
+        ("prismarine_bricks", Rgb([102, 173, 161])),
+        ("prismarine_brick_slab", Rgb([102, 173, 161])),
+        ("prismarine_brick_stairs", Rgb([102, 173, 161])),
+        ("dark_prismarine", Rgb([53, 95, 78])),
+        ("dark_prismarine_slab", Rgb([53, 95, 78])),
+        ("dark_prismarine_stairs", Rgb([53, 95, 78])),
         ("sea_lantern", Rgb([172, 199, 190])),
         ("exposed_copper", Rgb([161, 125, 103])),
         ("weathered_copper", Rgb([109, 145, 107])),
@@ -825,7 +1071,7 @@ fn get_block_colors() -> FnvHashMap<&'static str, Rgb<u8>> {
         ("weathered_cut_copper", Rgb([109, 145, 107])),
         ("weathered_cut_copper_slab", Rgb([109, 145, 107])),
         ("weathered_cut_copper_stairs", Rgb([109, 145, 107])),
-        ("oxidized_cut_copper", Rgb([79, 153, 126])),
+        ("oxidized_cut_copper", Rgb([82, 157, 129])),
         ("oxidized_cut_copper_slab", Rgb([79, 153, 126])),
         ("oxidized_cut_copper_stairs", Rgb([79, 153, 126])),
         ("glass", Rgb([200, 220, 230])),
@@ -862,10 +1108,10 @@ fn get_block_colors() -> FnvHashMap<&'static str, Rgb<u8>> {
         ("red_stained_glass_pane", Rgb([153, 51, 51])),
         ("black_stained_glass", Rgb([25, 25, 25])),
         ("black_stained_glass_pane", Rgb([25, 25, 25])),
-        ("bookshelf", Rgb([116, 89, 53])),
+        ("bookshelf", Rgb([165, 133, 81])),
         ("hay_block", Rgb([166, 139, 12])),
-        ("melon", Rgb([111, 145, 31])),
-        ("pumpkin", Rgb([198, 118, 24])),
+        ("melon", Rgb([119, 146, 31])),
+        ("pumpkin", Rgb([201, 122, 30])),
         ("jack_o_lantern", Rgb([213, 139, 42])),
         ("carved_pumpkin", Rgb([198, 118, 24])),
         ("tnt", Rgb([219, 68, 52])),
@@ -873,28 +1119,27 @@ fn get_block_colors() -> FnvHashMap<&'static str, Rgb<u8>> {
         ("wet_sponge", Rgb([171, 181, 70])),
         ("moss_block", Rgb([89, 109, 45])),
         ("moss_carpet", Rgb([89, 109, 45])),
-        ("sculk", Rgb([12, 28, 36])),
+        ("sculk", Rgb([14, 32, 37])),
         ("honeycomb_block", Rgb([229, 148, 29])),
         ("slime_block", Rgb([111, 192, 91])),
         ("honey_block", Rgb([251, 185, 52])),
-        ("barrel", Rgb([140, 106, 60])),
-        ("chest", Rgb([155, 113, 48])),
+        ("barrel", Rgb([136, 101, 60])),
+        ("chest", Rgb([166, 135, 82])),
         ("trapped_chest", Rgb([155, 113, 48])),
-        ("crafting_table", Rgb([144, 109, 67])),
-        ("furnace", Rgb([110, 110, 110])),
-        ("blast_furnace", Rgb([80, 80, 85])),
-        ("smoker", Rgb([90, 80, 70])),
+        ("crafting_table", Rgb([134, 83, 49])),
+        ("furnace", Rgb([114, 114, 114])),
+        ("blast_furnace", Rgb([83, 82, 83])),
+        ("smoker", Rgb([93, 91, 90])),
         ("anvil", Rgb([68, 68, 68])),
         ("lectern", Rgb([180, 140, 90])),
         ("composter", Rgb([100, 80, 45])),
         ("cauldron", Rgb([60, 60, 60])),
         ("hopper", Rgb([70, 70, 70])),
         ("jukebox", Rgb([130, 90, 70])),
-        ("note_block", Rgb([120, 80, 65])),
-        ("bell", Rgb([200, 170, 50])),
+        ("note_block", Rgb([98, 63, 44])),
         ("dirt_path", Rgb([148, 121, 65])),
         ("farmland", Rgb([143, 88, 46])),
-        ("mycelium", Rgb([111, 99, 107])),
+        ("mycelium", Rgb([112, 99, 102])),
         ("rail", Rgb([125, 108, 77])),
         ("powered_rail", Rgb([153, 126, 55])),
         ("detector_rail", Rgb([120, 97, 80])),
@@ -982,15 +1227,19 @@ fn get_block_colors() -> FnvHashMap<&'static str, Rgb<u8>> {
         ("brown_bed", Rgb([114, 72, 41])),
         ("green_bed", Rgb([85, 110, 28])),
         ("red_bed", Rgb([161, 39, 35])),
-        ("cake", Rgb([236, 228, 222])),
-        ("loom", Rgb([142, 118, 92])),
-        ("smithing_table", Rgb([58, 58, 70])),
+        ("cake", Rgb([249, 234, 225])),
+        ("loom", Rgb([154, 131, 108])),
+        ("smithing_table", Rgb([59, 60, 73])),
+        ("bell", Rgb([250, 204, 62])),
+        ("fletching_table", Rgb([196, 176, 120])),
+        ("cartography_table", Rgb([104, 80, 60])),
+        ("stonecutter", Rgb([123, 122, 120])),
         ("black_bed", Rgb([21, 21, 26])),
-        ("oak_trapdoor", Rgb([162, 130, 78])),
-        ("spruce_trapdoor", Rgb([115, 85, 49])),
-        ("birch_trapdoor", Rgb([196, 179, 123])),
-        ("dark_oak_trapdoor", Rgb([67, 43, 20])),
-        ("iron_trapdoor", Rgb([200, 200, 200])),
+        ("oak_trapdoor", Rgb([131, 104, 60])),
+        ("spruce_trapdoor", Rgb([105, 80, 50])),
+        ("birch_trapdoor", Rgb([211, 200, 168])),
+        ("dark_oak_trapdoor", Rgb([78, 51, 24])),
+        ("iron_trapdoor", Rgb([203, 203, 203])),
         ("iron_bars", Rgb([150, 150, 150])),
         ("ladder", Rgb([160, 130, 70])),
         ("wheat", Rgb([200, 180, 80])),
@@ -1027,7 +1276,10 @@ mod tests {
             .as_mut()
             .unwrap()
             .sample(i as usize, Rgb([200, 10, 10]));
-        let img = acc.unturned_image(angle, &pre);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("turned.png");
+        acc.finalize_turned(&path, angle, &pre).unwrap();
+        let img = image::open(path).unwrap().to_rgba8();
         assert_eq!((img.width(), img.height()), (100, 60));
         assert_eq!(img.get_pixel(70, 20).0, [200, 10, 10, 255]);
         assert_eq!(img.get_pixel(10, 50).0[3], 0);
@@ -1066,6 +1318,86 @@ mod tests {
         assert!(lut_color(GLASS).is_none());
         assert_eq!(lut_color(STONE), Some(Rgb([128, 128, 128])));
         assert_eq!(lut_color(WATER), Some(Rgb([59, 86, 165])));
+    }
+
+    #[test]
+    fn a_slab_has_its_own_colour_not_one_guessed_from_its_name() {
+        use crate::block_definitions::ANDESITE_SLAB;
+        assert_eq!(lut_color(ANDESITE_SLAB), Some(Rgb([137, 137, 138])));
+    }
+
+    #[test]
+    fn a_roof_edge_shows_between_houses_of_one_block() {
+        let a = accum(0, 0, 15, 15);
+        let mut region = RegionToModify::default();
+        let chunk = region.get_or_create_chunk(0, 0);
+        // The same block everywhere; columns 4 to 7 stand three higher.
+        for x in 0..16 {
+            for z in 0..16 {
+                let y = if (4..8).contains(&x) { 3 } else { 0 };
+                chunk.set_block(x, y, z, STONE);
+            }
+        }
+        a.ingest_region(0, 0, &region);
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("preview.png");
+        a.finalize(&path).unwrap();
+        let img = image::open(&path).unwrap().to_rgba8();
+        let light = |x| img.get_pixel(x, 8)[0];
+        // Lit from the north-west: brighter going up, darker going down, level as it was.
+        assert!(light(4) > light(5), "west edge {} {}", light(4), light(5));
+        assert!(light(8) < light(9), "east edge {} {}", light(8), light(9));
+    }
+
+    #[test]
+    fn png_retries_preserve_relief_and_flat_map_pixels() {
+        let bounds = XZBBox::rect_from_min_max(0, 0, 15, 15).unwrap();
+        let a = PreviewAccumulator::new(&bounds);
+        let flat = PreviewAccumulator::for_maps(&bounds, 512);
+        assert!(flat.heights.is_none());
+        let mut region = RegionToModify::default();
+        let chunk = region.get_or_create_chunk(0, 0);
+        chunk.set_block(1, 1, 1, STONE);
+        chunk.set_block(2, 5, 2, STONE);
+        for acc in [&a, &flat] {
+            acc.ingest_region(0, 0, &region);
+        }
+        let dir = tempfile::tempdir().unwrap();
+        assert!(a.finalize(dir.path()).is_err());
+        let path = dir.path().join("retry.png");
+        a.finalize(&path).unwrap();
+        let first = image::open(&path).unwrap().to_rgba8();
+        assert!(first.get_pixel(2, 2)[0] > flat.render_image().get_pixel(2, 2)[0]);
+        assert_eq!(*first.get_pixel(1, 1), *flat.render_image().get_pixel(1, 1));
+        assert_eq!(*first.get_pixel(0, 0), CLEAR);
+        a.finalize(&path).unwrap();
+        assert_eq!(first, image::open(&path).unwrap().to_rgba8());
+        assert_eq!(a.render_image(), flat.render_image());
+    }
+
+    #[test]
+    fn relief_across_a_downsampled_region_seam_is_order_independent() {
+        // Pixel (0,0) straddles the region boundary at x=0. Its higher
+        // sample is level with (1,1), so that neighbour should stay flat.
+        let bounds = XZBBox::rect_from_min_max(-1, 0, 2, 3).unwrap();
+        let mut west = RegionToModify::default();
+        west.get_or_create_chunk(31, 0).set_block(15, 9, 0, STONE);
+        let mut east = RegionToModify::default();
+        east.get_or_create_chunk(0, 0).set_block(0, 1, 0, STONE);
+        east.get_or_create_chunk(0, 0).set_block(1, 9, 2, STONE);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("seam.png");
+        for regions in [[(-1, &west), (0, &east)], [(0, &east), (-1, &west)]] {
+            let a = PreviewAccumulator::new_capped(&bounds, 2);
+            for (x, r) in regions {
+                a.ingest_region(x, 0, r);
+            }
+            a.finalize(&path).unwrap();
+            let rendered = image::open(&path).unwrap().to_rgba8();
+            assert_eq!(rendered.get_pixel(1, 1), a.render_image().get_pixel(1, 1));
+            assert_ne!(rendered.get_pixel(1, 1)[3], 0);
+        }
     }
 
     #[test]

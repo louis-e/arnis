@@ -46,6 +46,7 @@ itertools = "0.15.0"
 log = "0.4.27"
 mimalloc = "0.1"
 once_cell = "1.21.3"
+png = "0.18"
 osmpbf = { version = "0.3.8", default-features = false }
 rand = { version = "0.10.5", features = ["std", "std_rng", "chacha"] }
 rayon = "1.10.0"
