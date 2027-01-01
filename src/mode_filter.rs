@@ -118,7 +118,6 @@ fn is_blueprint_feature(element: &ProcessedElement) -> bool {
 }
 
 /// What `--no-buildings` leaves out of both the height fit and the parsed map.
-/// Even a building mapped as a single point can place a full Wikidata model.
 pub(crate) fn is_building_element(kind: &str, tags: &HashMap<String, String>) -> bool {
     if tags.contains_key("building") || tags.contains_key("building:part") {
         return true;

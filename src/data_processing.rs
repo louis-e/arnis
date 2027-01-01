@@ -330,7 +330,7 @@ fn mark_replaced_building(
 /// immutable reference (safe to share across rayon tile threads); the only
 /// mutable state is the per-tile `editor` and `rail_tunnel_points`.
 ///
-/// Element suppression (3D-model / building-outline) and flood-fill cache
+/// Element suppression (landmark / building-outline) and flood-fill cache
 /// eviction are handled by the caller; the cache is shared across tiles in the
 /// parallel path and must not be mutated here.
 #[allow(clippy::too_many_arguments)]
@@ -2156,14 +2156,13 @@ pub fn generate_world_with_options(
         );
     }
 
-    // Resolved before the 3D archetypes so they never claim a landmark's element.
     let relief = editor.elevation_blocks_per_meter();
     let mut landmarks = skylights::with_taken(&ground_skylights, &mut elements, |elements| {
         crate::landmarks::prescan(elements, &xzbbox, llbbox, args, relief)
     });
     // The building entries next: a drawing goes in as a landmark, values leave the building
-    // to the generator, and the models below take neither.
-    let entries = skylights::with_taken(&ground_skylights, &mut elements, |elements| {
+    // to the generator.
+    skylights::with_taken(&ground_skylights, &mut elements, |elements| {
         crate::models_3d::entries::prescan(
             elements,
             llbbox,
@@ -2182,26 +2181,9 @@ pub fn generate_world_with_options(
     if let Some(drawn) = &drawn {
         editor.set_drawn(Arc::clone(drawn));
     }
-    // 3D model pipeline pre-scan: elements rendered as 3D models instead of
-    // voxels are recorded here and skipped by the element loop below.
-    let models_3d_pipeline = args.use_3d.then(|| {
-        skylights::with_taken(&ground_skylights, &mut elements, |elements| {
-            crate::models_3d::Models3dPipeline::prescan(
-                elements,
-                args,
-                landmarks.suppressed(),
-                entries.held(),
-            )
-        })
-    });
-    // What the stations leave alone: landmarks, models and outlines their parts replace.
-    let station_taken: HashSet<(&'static str, u64)> = landmarks
+    // What the stations leave alone: landmarks and outlines their parts replace.
+    let station_skips: HashSet<(&'static str, u64)> = landmarks
         .suppressed()
-        .iter()
-        .chain(models_3d_pipeline.iter().flat_map(|p| p.suppressed()))
-        .copied()
-        .collect();
-    let station_skips: HashSet<(&'static str, u64)> = station_taken
         .iter()
         .chain(&outline_suppression)
         .copied()
@@ -2235,7 +2217,7 @@ pub fn generate_world_with_options(
     let station_buildings = stations.station_buildings(
         &elements,
         &outline_suppression,
-        &station_taken,
+        landmarks.suppressed(),
         args.timeout.as_ref(),
     );
     for (piece, part) in station_buildings {
@@ -2523,23 +2505,13 @@ pub fn generate_world_with_options(
             return Err(format!("Not in the cache yet: {}.", what.join(", ")));
         }
     }
-    let empty_suppressed: HashSet<(&'static str, u64)> = HashSet::new();
-    let models_3d_suppressed: &HashSet<(&'static str, u64)> = models_3d_pipeline
-        .as_ref()
-        .map(|p| p.suppressed())
-        .unwrap_or(&empty_suppressed);
-    // Still honoured without a 3D pipeline; the flag keeps this a bool test.
+    // The flag keeps this a bool test.
     let landmark_suppressed: &HashSet<(&'static str, u64)> = landmarks.suppressed();
     let has_landmarks = !landmark_suppressed.is_empty();
 
-    // Venues a landmark or model already replaces are left to it.
-    let stadiums = {
-        let taken: HashSet<(&'static str, u64)> = models_3d_suppressed
-            .union(landmark_suppressed)
-            .copied()
-            .collect();
-        crate::element_processing::stadiums::prescan(&elements, args, &taken)
-    };
+    // Venues a landmark already replaces are left to it.
+    let stadiums =
+        crate::element_processing::stadiums::prescan(&elements, args, landmark_suppressed);
     let stadium_suppressed = stadiums.suppressed();
     let pitch_levels =
         (one_world.is_none() && args.mode == GenerationMode::GeoTerrain).then(|| {
@@ -2558,7 +2530,7 @@ pub fn generate_world_with_options(
         );
         skylights::columns(
             &ground_skylights,
-            |key| landmark_suppressed.contains(key) || models_3d_suppressed.contains(key),
+            |key| landmark_suppressed.contains(key),
             |x, z| {
                 carriageway.contains(x, z)
                     || rails.contains(x, z)
@@ -2574,18 +2546,14 @@ pub fn generate_world_with_options(
     let standing = |key: &(&'static str, u64)| {
         !(landmark_suppressed.contains(key)
             || outline_suppression.contains(key)
-            || models_3d_suppressed.contains(key)
             || stadium_suppressed.contains(key))
     };
     let replaced_doors = landmarks.replaced_doors(&elements, standing);
     let neighbours_kept = landmarks.neighbours_kept(&elements, args, standing);
 
-    // Post-merge placements, numbered in the order they go in: 3D models, planes, then
+    // Post-merge placements, numbered in the order they go in: planes, stadiums, then
     // landmarks, last because they clear their own footprint.
-    let model_count = models_3d_pipeline
-        .as_ref()
-        .map_or(0, |p| p.placement_count());
-    let stadium_from = model_count + planes.placement_count();
+    let stadium_from = planes.placement_count();
     let landmark_from = stadium_from + stadiums.placement_count();
     let placement_total = landmark_from + landmarks.placement_count();
     let place_units = |editor: &mut WorldEditor, units: &[usize]| {
@@ -2596,14 +2564,7 @@ pub fn generate_world_with_options(
                 .map(|&u| u - lo)
                 .collect()
         };
-        if let Some(p) = models_3d_pipeline.as_ref() {
-            p.place(editor, &pick(0, model_count));
-        }
-        crate::structures::plane::place_plane_models(
-            editor,
-            &planes,
-            &pick(model_count, stadium_from),
-        );
+        crate::structures::plane::place_plane_models(editor, &planes, &pick(0, stadium_from));
         crate::element_processing::stadiums::place_stadiums(
             editor,
             &stadiums,
@@ -2740,11 +2701,7 @@ pub fn generate_world_with_options(
         // Regions a post-merge placement may write to stay resident until it has gone in,
         // which under streaming is as soon as all of its regions have merged their tiles.
         if eviction_active {
-            let mut units = models_3d_pipeline
-                .as_ref()
-                .map(|p| p.placement_regions(args.scale))
-                .unwrap_or_default();
-            units.extend(planes.placement_regions());
+            let mut units = planes.placement_regions();
             units.extend(stadiums.placement_regions());
             units.extend(landmarks.placement_regions(args));
             deferred = crate::deferred_placement::DeferredPlacements::new(units, |r| {
@@ -2943,8 +2900,7 @@ pub fn generate_world_with_options(
             for &elem_idx in &tile_assignments[tile_idx] {
                 let element = &elements[elem_idx];
                 let suppression_key = (element.kind(), element.id());
-                if models_3d_suppressed.contains(&suppression_key)
-                    || (has_landmarks && landmark_suppressed.contains(&suppression_key))
+                if (has_landmarks && landmark_suppressed.contains(&suppression_key))
                     || stadium_suppressed.contains(&suppression_key)
                     || outline_suppression.contains(&suppression_key)
                 {
@@ -3414,8 +3370,7 @@ pub fn generate_world_with_options(
         for (index, element) in elements.into_iter().enumerate() {
             element_counter += 1;
             let suppression_key = (element.kind(), element.id());
-            if models_3d_suppressed.contains(&suppression_key)
-                || (has_landmarks && landmark_suppressed.contains(&suppression_key))
+            if (has_landmarks && landmark_suppressed.contains(&suppression_key))
                 || stadium_suppressed.contains(&suppression_key)
                 || outline_suppression.contains(&suppression_key)
             {

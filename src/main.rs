@@ -1039,7 +1039,7 @@ fn run_generation_cli(mut args: Args, asked_mob_spawning: args::MobSpawning) {
     bench.reset();
 
     if args.prewarm {
-        models_3d::Models3dPipeline::prewarm(raw_data, effective_bbox, &args);
+        models_3d::entries::prewarm(raw_data, effective_bbox, &args);
         let uncached = net::uncached();
         if !uncached.is_empty() {
             eprintln!(

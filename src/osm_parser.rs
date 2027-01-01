@@ -1541,7 +1541,6 @@ pub fn parse_osm_data(
     let inheritance =
         PartInheritance::new(&data.ways, &data.relations, &part_groups, &relation_parts);
     let open_skylights = open_skylights(&data.ways, &data.relations, &part_groups, &relation_parts);
-    let model_parts = model_parts(&data.ways, &data.relations, &part_groups, &relation_parts);
     let piste_routes = piste_route_tags(&data.relations);
     let parts_tops = lower_outlines_under_parts(
         &mut data.ways,
@@ -1666,8 +1665,8 @@ pub fn parse_osm_data(
             lot_ways.insert(element.id, nodes.clone());
         }
         // A field's plots come from the way as mapped, not the part the area kept, so every
-        // piece of a One World agrees on them. So do a 3D model's place and size, and whether
-        // a building the area cuts stands in its footprint; a plain run keeps what it has.
+        // piece of a One World agrees on them. So does the outline of a building the area
+        // cuts; a plain run keeps what it has.
         let field =
             is_closed_ring(&nodes) && crate::element_processing::field_texture::is_field(&tags);
         let cut_building = projection.model_footprints
@@ -1675,8 +1674,7 @@ pub fn parse_osm_data(
             && nodes
                 .iter()
                 .any(|n| !clip_bbox.contains(&XZPoint::new(n.x, n.z)));
-        let model = projection.model_footprints && (cut_building || tags.contains_key("wikidata"));
-        let whole = (field || model).then(|| nodes.clone());
+        let whole = (field || cut_building).then(|| nodes.clone());
         // Every piece decides by the same nodes whether it stands on a building.
         let railing = projection.model_footprints
             && crate::landmarks::stands_on_a_roof(&tags)
@@ -1752,7 +1750,7 @@ pub fn parse_osm_data(
                 let frame = crate::element_processing::field_texture::frame_tag(&whole);
                 processed.tags.extend(frame);
             }
-            if model && (cut_building || crate::models_3d::may_replace(&processed.tags)) {
+            if cut_building {
                 processed
                     .tags
                     .extend(crate::models_3d::footprint_tag(whole.iter()));
@@ -1891,18 +1889,10 @@ pub fn parse_osm_data(
                     &members,
                     &ways_map,
                 ));
-                let mut tags = tags.clone();
-                if projection.model_footprints && crate::models_3d::may_replace(&tags) {
-                    let whole = whole_area_rings(element.id, &element.members, &roles, &ways_map);
-                    tags.extend(crate::models_3d::footprint_tag(
-                        whole.iter().flat_map(|m| m.way.nodes.iter()),
-                    ));
-                    tags.extend(model_outline(&element.members, &roles, &ways_map));
-                }
                 processed_elements.push(ProcessedElement::Relation(ProcessedRelation {
                     id: element.id,
                     members,
-                    tags,
+                    tags: tags.clone(),
                 }));
             }
             continue;
@@ -1988,7 +1978,8 @@ pub fn parse_osm_data(
             ));
             let mut tags = tags.clone();
             // The members of a cut building keep only what the area holds of them.
-            let cut_building = !keep_unclipped
+            let cut_building = projection.model_footprints
+                && !keep_unclipped
                 && crate::models_3d::may_be_hidden(&tags)
                 && element.members.iter().zip(&roles).any(|(m, role)| {
                     let way = ways_map.get(&m.r#ref).filter(|_| role.is_some());
@@ -1997,8 +1988,7 @@ pub fn parse_osm_data(
                         nodes.any(|n| !clip_bbox.contains(&XZPoint::new(n.x, n.z)))
                     })
                 });
-            if projection.model_footprints && (cut_building || crate::models_3d::may_replace(&tags))
-            {
+            if cut_building {
                 let whole = element
                     .members
                     .iter()
@@ -2040,21 +2030,6 @@ pub fn parse_osm_data(
             lot_aisles,
             &ways_map,
         );
-    }
-
-    if !model_parts.is_empty() {
-        let part_of = crate::models_3d::footprint::PART_OF_TAG;
-        for e in &mut processed_elements {
-            let Some(keys) = model_parts.get(&(e.kind(), e.id())) else {
-                continue;
-            };
-            let tags = match e {
-                ProcessedElement::Way(w) => &mut w.tags,
-                ProcessedElement::Relation(r) => &mut r.tags,
-                ProcessedElement::Node(_) => continue,
-            };
-            tags.insert(part_of.to_string(), keys.clone());
-        }
     }
 
     emit_gui_progress_update(18.5, "");
@@ -2300,7 +2275,7 @@ pub(crate) fn merge_spans(spans: &mut Vec<(f64, f64)>) {
 }
 
 /// Length two sorted, merged sets of stretches share.
-pub(crate) fn overlap(a: &[(f64, f64)], b: &[(f64, f64)]) -> f64 {
+fn overlap(a: &[(f64, f64)], b: &[(f64, f64)]) -> f64 {
     let (mut i, mut j, mut shared) = (0, 0, 0.0);
     while i < a.len() && j < b.len() {
         let (w, e) = (a[i].0.max(b[j].0), a[i].1.min(b[j].1));
@@ -4248,42 +4223,6 @@ fn assemble_area_rings(
     assembled
 }
 
-/// The rings `assemble_area_rings` joins, unclipped and kept whether or not they reach the
-/// world; pieces that do not close are still left out. A relation whose rings are whole ways
-/// takes its footprint from those ways instead.
-fn whole_area_rings(
-    relation_id: u64,
-    members: &[OsmMember],
-    roles: &[Option<ProcessedMemberRole>],
-    ways_map: &IdMap<Arc<ProcessedWay>>,
-) -> Vec<ProcessedMember> {
-    let (x0, z0, x1, z1) = members
-        .iter()
-        .zip(roles)
-        .filter(|(_, role)| role.is_some())
-        .filter_map(|(m, _)| ways_map.get(&m.r#ref))
-        .flat_map(|w| w.nodes.iter())
-        .fold(
-            (i32::MAX, i32::MAX, i32::MIN, i32::MIN),
-            |(a, b, c, d), n| (a.min(n.x), b.min(n.z), c.max(n.x), d.max(n.z)),
-        );
-    if x0 > x1 {
-        return Vec::new();
-    }
-    match XZBBox::rect_from_min_max(x0, z0, x1, z1) {
-        Ok(bounds) => assemble_area_rings(
-            relation_id,
-            members,
-            roles,
-            ways_map,
-            &bounds,
-            |_| true,
-            false,
-        ),
-        Err(_) => Vec::new(),
-    }
-}
-
 /// The outline tag of a relation; none when an outer way is missing.
 fn model_outline(
     members: &[OsmMember],
@@ -4300,80 +4239,6 @@ fn model_outline(
     let outers = ways(ProcessedMemberRole::Outer).collect::<Option<Vec<_>>>()?;
     let inners = ways(ProcessedMemberRole::Inner).flatten().collect();
     crate::models_3d::footprint::outline_tag(outers, inners)
-}
-
-/// `PART_OF_TAG` for every part of a building a 3D model may stand in for.
-fn model_parts(
-    ways: &[OsmElement],
-    relations: &[OsmElement],
-    part_groups: &PartGroups,
-    relation_parts: &RelationPartGroups,
-) -> HashMap<(&'static str, u64), String> {
-    let replaced = |e: &&OsmElement| e.tags.as_ref().is_some_and(crate::models_3d::may_replace);
-    let of_relation = |id: u64| group_key(RELATION_SEED_BIT | id);
-    // The landmarks each group of parts belongs to, and those a way or relation outlines.
-    let mut groups: IdMap<HashSet<String>> = IdMap::default();
-    let mut outlines: HashMap<(&str, u64), HashSet<String>> = HashMap::new();
-    let outer = |m: &&OsmMember| {
-        ["outline", "outer"]
-            .iter()
-            .any(|r| m.role.trim().eq_ignore_ascii_case(r))
-    };
-    for w in ways.iter().filter(replaced) {
-        let key = format!("way/{}", w.id);
-        groups
-            .entry(group_key(w.id))
-            .or_default()
-            .insert(key.clone());
-        outlines.entry(("way", w.id)).or_default().insert(key);
-    }
-    for r in relations.iter().filter(replaced) {
-        let key = format!("relation/{}", r.id);
-        groups
-            .entry(of_relation(r.id))
-            .or_default()
-            .insert(key.clone());
-        outlines
-            .entry(("relation", r.id))
-            .or_default()
-            .insert(key.clone());
-        for m in r.members.iter().filter(outer) {
-            let of = outlines.entry((m.r#type.as_str(), m.r#ref)).or_default();
-            of.insert(key.clone());
-        }
-    }
-    if outlines.is_empty() {
-        return HashMap::new();
-    }
-    let building = |r: &&OsmElement| {
-        r.tags
-            .as_ref()
-            .and_then(|t| t.get("type"))
-            .is_some_and(|t| t == "building")
-    };
-    for r in relations.iter().filter(building) {
-        for m in r.members.iter().filter(outer) {
-            if let Some(keys) = outlines.get(&(m.r#type.as_str(), m.r#ref)) {
-                groups
-                    .entry(of_relation(r.id))
-                    .or_default()
-                    .extend(keys.iter().cloned());
-            }
-        }
-    }
-    let parts = part_groups.iter().map(|(&id, &seed)| (("way", id), seed));
-    parts
-        .chain(
-            relation_parts
-                .iter()
-                .map(|(&id, &seed)| (("relation", id), seed)),
-        )
-        .filter_map(|(part, seed)| {
-            let mut keys: Vec<String> = groups.get(&group_key(seed))?.iter().cloned().collect();
-            keys.sort_unstable();
-            Some((part, keys.join(" ")))
-        })
-        .collect()
 }
 
 const PRIORITY_ORDER: [&str; 6] = [
@@ -6446,22 +6311,16 @@ mod osm_xml_tests {
         );
     }
 
-    // Across x = 0: a tilted field 900 m long, a Parthenon 280 m long, two fields mapped as
-    // multipolygons, one ring closed and one in two ways, a castle mapped as one, and a
-    // plain building 270 m long.
+    // Across x = 0: a tilted field 900 m long, two fields mapped as multipolygons, one ring
+    // closed and one in two ways, a building 330 m long mapped as a relation of two ways and
+    // one 270 m long mapped as a way.
     const ACROSS_THE_SEAM: &str = r#"<osm version="0.6">
   <node id="1" lat="47.9975" lon="10.9940"/>
   <node id="2" lat="47.9990" lon="11.0060"/>
   <node id="3" lat="48.0025" lon="11.0058"/>
   <node id="4" lat="48.0010" lon="10.9938"/>
-  <node id="5" lat="47.9995" lon="10.9970"/>
-  <node id="6" lat="47.9995" lon="11.0008"/>
-  <node id="7" lat="48.0003" lon="11.0008"/>
-  <node id="8" lat="48.0003" lon="10.9970"/>
   <way id="40"><nd ref="1"/><nd ref="2"/><nd ref="3"/><nd ref="4"/><nd ref="1"/>
     <tag k="landuse" v="farmland"/></way>
-  <way id="41"><nd ref="5"/><nd ref="6"/><nd ref="7"/><nd ref="8"/><nd ref="5"/>
-    <tag k="building" v="yes"/><tag k="wikidata" v="Q35525"/></way>
   <node id="11" lat="48.0030" lon="10.9950"/>
   <node id="12" lat="48.0030" lon="11.0050"/>
   <node id="13" lat="48.0045" lon="11.0052"/>
@@ -6486,11 +6345,12 @@ mod osm_xml_tests {
   <node id="32" lat="48.0012" lon="11.0005"/>
   <node id="33" lat="48.0018" lon="11.0005"/>
   <node id="34" lat="48.0018" lon="10.9960"/>
-  <way id="45"><nd ref="31"/><nd ref="32"/><nd ref="33"/><nd ref="34"/><nd ref="31"/></way>
+  <way id="45"><nd ref="31"/><nd ref="32"/><nd ref="33"/></way>
+  <way id="47"><nd ref="33"/><nd ref="34"/><nd ref="31"/></way>
   <relation id="52">
-    <member type="way" ref="45" role="outer"/>
-    <tag k="type" v="multipolygon"/><tag k="historic" v="castle"/>
-    <tag k="wikidata" v="Q2206135"/>
+    <member type="way" ref="45" role="outline"/>
+    <member type="way" ref="47" role="outline"/>
+    <tag k="type" v="building"/><tag k="building" v="yes"/>
   </relation>
   <node id="35" lat="48.0004" lon="10.9965"/>
   <node id="36" lat="48.0004" lon="11.0002"/>
@@ -6501,7 +6361,7 @@ mod osm_xml_tests {
 </osm>"#;
 
     #[test]
-    fn two_one_world_areas_lay_out_a_field_and_place_a_model_alike() {
+    fn two_one_world_areas_lay_out_a_field_and_know_a_cut_building_alike() {
         use crate::element_processing::field_texture::{FieldLayout, FieldPreset, FRAME_TAG};
         let spec = crate::projection::ProjectionSpec {
             kind: crate::projection::ProjectionKind::WebMercator,
@@ -6538,12 +6398,6 @@ mod osm_xml_tests {
                 assert_eq!(a.plot_at(x, z), b.plot_at(x, z), "({x}, {z})");
             }
         }
-
-        let (a, b) = (way(&west, 41), way(&east, 41));
-        assert_ne!(a.nodes, b.nodes, "the east area cuts the building");
-        let whole = crate::models_3d::whole_footprint(&a.tags);
-        assert!(whole.is_some());
-        assert_eq!(whole, crate::models_3d::whole_footprint(&b.tags));
 
         let relation = |elements: &[ProcessedElement], id: u64| {
             elements
@@ -6589,20 +6443,29 @@ mod osm_xml_tests {
                 }
             }
         }
+
+        // The east area cuts both buildings and keeps their outlines as the west one has them.
+        let knows = |uncut: &[ProcessedNode], own: &HashMap<_, _>, cut: &[ProcessedNode], tags| {
+            use crate::models_3d::{footprint::whole_ring, whole_footprint};
+            assert_ne!(uncut, cut);
+            assert_eq!(whole_footprint(own), None, "not cut");
+            let xs = uncut.iter().map(|n| n.x);
+            assert_eq!(whole_footprint(tags).map(|b| b[2]), xs.max());
+            let ring = whole_ring(tags).unwrap();
+            assert_eq!((ring.len(), ring[0]), (5, ring[4]));
+            let corner = |n: &ProcessedNode| ring.contains(&[f64::from(n.x), f64::from(n.z)]);
+            assert!(uncut.iter().all(corner));
+        };
         let (a, b) = (relation(&west, 52), relation(&east, 52));
-        assert_ne!(a.members[0].way.nodes, b.members[0].way.nodes);
-        let whole = crate::models_3d::whole_footprint(&a.tags);
-        assert!(whole.is_some());
-        assert_eq!(whole, crate::models_3d::whole_footprint(&b.tags));
-
-        // A building the east area cuts is weighed against a model's footprint as mapped.
+        let nodes = |r: &ProcessedRelation| -> Vec<ProcessedNode> {
+            let ways = r.members.iter().map(|m| m.way.nodes.clone());
+            ways.flatten().collect()
+        };
+        knows(&nodes(&a), &a.tags, &nodes(&b), &b.tags);
         let (a, b) = (way(&west, 46), way(&east, 46));
-        assert_ne!(a.nodes, b.nodes);
-        assert_eq!(crate::models_3d::whole_footprint(&a.tags), None, "not cut");
-        let whole = crate::models_3d::whole_footprint(&b.tags);
-        assert_eq!(whole.map(|(_, b)| b[2]), a.nodes.iter().map(|n| n.x).max());
+        knows(&a.nodes, &a.tags, &b.nodes, &b.tags);
 
-        // A plain run places models from what it holds, as before.
+        // A plain run keeps what it holds.
         let plain = parse_osm_data(
             parse(ACROSS_THE_SEAM).0,
             LLBBox::new(47.995, 11.0, 48.005, 11.01).unwrap(),
@@ -6613,162 +6476,6 @@ mod osm_xml_tests {
         assert!(plain
             .iter()
             .all(|e| crate::models_3d::whole_footprint(e.tags()).is_none()));
-    }
-
-    #[test]
-    fn two_one_world_areas_hide_the_same_buildings_under_a_turned_landmark() {
-        const TURNED: &str = r#"<osm version="0.6">
-  <node id="1" lat="48.0030" lon="11.0020"/>
-  <node id="2" lat="48.0000" lon="11.0065"/>
-  <node id="3" lat="47.9970" lon="11.0020"/>
-  <node id="4" lat="48.0000" lon="10.9975"/>
-  <way id="10"><nd ref="1"/><nd ref="2"/><nd ref="3"/></way>
-  <way id="11"><nd ref="1"/><nd ref="4"/><nd ref="3"/></way>
-  <relation id="20">
-    <member type="way" ref="10" role="outline"/>
-    <member type="way" ref="11" role="outline"/>
-    <tag k="type" v="building"/><tag k="building" v="yes"/><tag k="wikidata" v="Q35525"/>
-  </relation>
-  <node id="31" lat="47.9995" lon="10.9985"/>
-  <node id="32" lat="47.9995" lon="11.0035"/>
-  <node id="33" lat="48.0005" lon="11.0035"/>
-  <node id="34" lat="48.0005" lon="10.9985"/>
-  <way id="12"><nd ref="31"/><nd ref="32"/><nd ref="33"/><nd ref="34"/><nd ref="31"/>
-    <tag k="building:part" v="yes"/></way>
-  <node id="41" lat="48.0022" lon="10.9978"/>
-  <node id="42" lat="48.0022" lon="11.0002"/>
-  <node id="43" lat="48.0026" lon="11.0002"/>
-  <node id="44" lat="48.0026" lon="10.9978"/>
-  <way id="13"><nd ref="41"/><nd ref="42"/><nd ref="43"/><nd ref="44"/><nd ref="41"/>
-    <tag k="building" v="yes"/></way>
-</osm>"#;
-        let spec = crate::projection::ProjectionSpec {
-            kind: crate::projection::ProjectionKind::WebMercator,
-            origin: Some((48.0, 11.0)),
-            scale: 1.0,
-            clip_pad: crate::one_world::CLIP_PAD_BLOCKS,
-            model_footprints: true,
-        };
-        for (west, east) in [(10.99, 11.0), (11.0, 11.01)] {
-            let bbox = LLBBox::new(47.995, west, 48.005, east).unwrap();
-            let elements = parse_osm_data(parse(TURNED).0, bbox, false, &spec).0;
-            assert!(
-                elements.iter().any(|e| e.id() == 13),
-                "both hold the neighbour"
-            );
-            let found = crate::models_3d::wikidata::prescan_stubbed(&elements, &HashSet::new());
-            assert_eq!(found.suppressed_ids, [("relation", 20), ("way", 12)].into());
-        }
-    }
-
-    /// Id, corners as (lat, lon) in hundred-thousandths of a degree, and tags.
-    type MappedWay<'a> = (u64, &'a [(i32, i32)], &'a str);
-
-    fn landmark_map(ways: &[MappedWay], relations: &str) -> OsmData {
-        let (mut nodes, mut lines) = (String::new(), String::new());
-        for (id, corners, tags) in ways {
-            lines += &format!("<way id=\"{id}\">");
-            for (i, (lat, lon)) in corners.iter().enumerate() {
-                let node = id * 100 + i as u64;
-                let (lat, lon) = (f64::from(*lat) / 1e5, f64::from(*lon) / 1e5);
-                nodes += &format!("<node id=\"{node}\" lat=\"{lat}\" lon=\"{lon}\"/>");
-                lines += &format!("<nd ref=\"{node}\"/>");
-            }
-            lines += &format!("<nd ref=\"{}\"/>{tags}</way>", id * 100);
-        }
-        parse(&format!(
-            "<osm version=\"0.6\">{nodes}{lines}{relations}</osm>"
-        ))
-        .0
-    }
-
-    const PART_TAG: &str = r#"<tag k="building:part" v="yes"/>"#;
-    const HOUSE_TAG: &str = r#"<tag k="building" v="yes"/>"#;
-
-    fn hidden_ids(data: OsmData, bbox: LLBBox, one_world: bool) -> Vec<(&'static str, u64)> {
-        let spec = crate::projection::ProjectionSpec {
-            kind: crate::projection::ProjectionKind::WebMercator,
-            origin: Some((0.0, 0.0)),
-            scale: 1.0,
-            clip_pad: if one_world {
-                crate::one_world::CLIP_PAD_BLOCKS
-            } else {
-                0
-            },
-            model_footprints: one_world,
-        };
-        let elements = parse_osm_data(data, bbox, false, &spec).0;
-        let found = crate::models_3d::wikidata::prescan_stubbed(&elements, &HashSet::new());
-        let mut ids: Vec<_> = found.suppressed_ids.into_iter().collect();
-        ids.sort_unstable();
-        ids
-    }
-
-    #[test]
-    fn a_landmarks_own_parts_are_hidden_however_far_they_overhang() {
-        // The landmark is turned; parts 2 and 3 lie mostly over its edge, house 4 as they do.
-        let turned = [(200, 100), (300, 200), (200, 300), (100, 200)];
-        let over = |lat: i32, lon: i32| {
-            [
-                (lat, lon),
-                (lat, lon + 50),
-                (lat + 50, lon + 50),
-                (lat + 50, lon),
-            ]
-        };
-        let landmark = r#"<tag k="building" v="yes"/><tag k="wikidata" v="Q35525"/>"#;
-        let ways: [MappedWay; 4] = [
-            (1, &turned, landmark),
-            (2, &over(110, 110), PART_TAG),
-            (3, &over(240, 110), ""),
-            (4, &over(110, 240), HOUSE_TAG),
-        ];
-        let relations = r#"
-          <relation id="9"><member type="way" ref="3" role="outer"/>
-            <tag k="type" v="multipolygon"/><tag k="building:part" v="yes"/></relation>
-          <relation id="10"><member type="way" ref="1" role="outline"/>
-            <member type="way" ref="2" role="part"/><member type="relation" ref="9" role="part"/>
-            <tag k="type" v="building"/></relation>"#;
-        let bbox = LLBBox::new(0.0, 0.0, 0.004, 0.004).unwrap();
-        let hidden = hidden_ids(landmark_map(&ways, relations), bbox, false);
-        assert_eq!(hidden, [("relation", 9), ("way", 1), ("way", 2)]);
-    }
-
-    #[test]
-    fn two_one_world_areas_weigh_a_cut_building_relation_alike() {
-        // Neighbour relation 9 reaches far west; what the east area keeps of it is mostly on
-        // the landmark, the whole is not.
-        let ways: [MappedWay; 2] = [
-            (
-                1,
-                &[(200, -115), (300, -10), (200, 100), (100, -10)],
-                r#"<tag k="building" v="yes"/><tag k="wikidata" v="Q35525"/>"#,
-            ),
-            (
-                2,
-                &[
-                    (190, -250),
-                    (190, -60),
-                    (200, -60),
-                    (201, -60),
-                    (202, -60),
-                    (203, -60),
-                    (204, -60),
-                    (205, -60),
-                    (206, -60),
-                    (210, -60),
-                    (210, -250),
-                ],
-                "",
-            ),
-        ];
-        let relations = r#"<relation id="9"><member type="way" ref="2" role="outline"/>
-            <tag k="type" v="building"/><tag k="building" v="yes"/></relation>"#;
-        for (west, east) in [(-0.01, 0.0), (0.0, 0.01)] {
-            let bbox = LLBBox::new(0.0, west, 0.004, east).unwrap();
-            let hidden = hidden_ids(landmark_map(&ways, relations), bbox, true);
-            assert_eq!(hidden, [("way", 1)], "{west}");
-        }
     }
 
     #[test]

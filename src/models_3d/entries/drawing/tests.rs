@@ -133,7 +133,7 @@ impl Run {
     }
 
     /// What the entries of `list` do in a world of `args` holding `elements`: the landmarks
-    /// after it and the buildings held for the generator.
+    /// after it and the entries' buildings left to the generator.
     fn prescan(
         &self,
         list: &Entries,
@@ -229,10 +229,13 @@ impl Run {
             groups: Default::default(),
             said_alone: Default::default(),
         };
-        let out = prescan_with(list, job, &fetches, world, &mut landmarks);
-        let mut held: Vec<u64> = out.held().iter().map(|k| k.1).collect();
-        held.sort_unstable();
-        (landmarks, held)
+        prescan_with(list, job, &fetches, world, &mut landmarks);
+        let keys = world.elements.iter().map(|e| (e.kind(), e.id()));
+        let left = keys
+            .filter(|k| list.entry_for(k.0, k.1).is_some() && !landmarks.suppressed().contains(k));
+        let mut left: Vec<u64> = left.map(|k| k.1).collect();
+        left.sort_unstable();
+        (landmarks, left)
     }
 }
 
@@ -273,12 +276,12 @@ fn a_drawing_is_fetched_once_and_placed_where_the_worlds_turn_fits() {
         let (run, before) = (Run::new(), asked.load(Ordering::SeqCst));
         let args = world_turned(rotation);
         let elements = [building(7, &args, Some("Q1"))];
-        let (landmarks, held) = run.prescan(&list, &job, &args, &elements);
+        let (landmarks, left) = run.prescan(&list, &job, &args, &elements);
         let fetched = asked.load(Ordering::SeqCst) - before;
         if fits {
             // The drawing replaces the building, which nothing else then builds.
             assert_eq!(landmarks.placement_count(), 1, "{rotation}");
-            assert_eq!((replaced(&landmarks), held, fetched), (vec![7], vec![], 1));
+            assert_eq!((replaced(&landmarks), left, fetched), (vec![7], vec![], 1));
             // Again in the same cache folder nothing is asked.
             let (again, _) = run.prescan(&list, &job, &args, &elements);
             assert_eq!(again.placement_count(), 1);
@@ -290,7 +293,7 @@ fn a_drawing_is_fetched_once_and_placed_where_the_worlds_turn_fits() {
         } else {
             // The generator builds it from the values, and nothing of the drawing is asked for.
             assert_eq!(landmarks.placement_count(), 0, "{rotation}");
-            assert_eq!((replaced(&landmarks), held, fetched), (vec![], vec![7], 0));
+            assert_eq!((replaced(&landmarks), left, fetched), (vec![], vec![7], 0));
         }
     }
 }
@@ -388,14 +391,13 @@ fn a_world_a_drawing_cannot_go_into_asks_for_nothing() {
     no_landmarks.props = Some(crate::structures::PropSet::NONE);
     for args in [scaled, no_landmarks] {
         let elements = [building(7, &args, Some("Q1"))];
-        let (landmarks, held) = Run::new().prescan(&list, &job, &args, &elements);
-        assert_eq!((landmarks.placement_count(), held), (0, vec![7]));
+        let (landmarks, left) = Run::new().prescan(&list, &job, &args, &elements);
+        assert_eq!((landmarks.placement_count(), left), (0, vec![7]));
     }
     assert!(!crate::models_3d::entries::active(&bare));
-    // Without values on the building the entry holds nothing: a later source may take it.
     let args = world_turned(30.0);
-    let (landmarks, held) = Run::new().prescan(&list, &job, &args, &[building(7, &args, None)]);
-    assert_eq!((landmarks.placement_count(), held), (0, vec![]));
+    let (landmarks, left) = Run::new().prescan(&list, &job, &args, &[building(7, &args, None)]);
+    assert_eq!((landmarks.placement_count(), left), (0, vec![7]));
     assert_eq!(asked.load(Ordering::SeqCst), 0);
 }
 
@@ -435,9 +437,9 @@ fn left_out(run: &Run, list: &Entries, why: &str) {
     let args = world_turned(TURN);
     let elements = [building(7, &args, Some("Q1"))];
     let started = Instant::now();
-    let (landmarks, held) = run.prescan(list, &Decisions::default(), &args, &elements);
+    let (landmarks, left) = run.prescan(list, &Decisions::default(), &args, &elements);
     assert!(started.elapsed() < Duration::from_secs(4), "{why}");
-    assert_eq!((landmarks.placement_count(), held), (0, vec![7]), "{why}");
+    assert_eq!((landmarks.placement_count(), left), (0, vec![7]), "{why}");
     let entry = &list.entries[0];
     let drawing = entry.drawing.as_ref().unwrap();
     let said = fetch(run.cache.path(), entry, drawing, &run.rules()).unwrap_err();
@@ -533,8 +535,8 @@ fn a_failed_host_is_left_alone_for_the_run_and_no_download_starts_late() {
         building(8, &args, Some("Q2")),
     ];
     let run = Run::new();
-    let (landmarks, held) = run.prescan(&list, &Decisions::default(), &args, &elements);
-    assert_eq!((landmarks.placement_count(), held), (0, vec![7, 8]));
+    let (landmarks, left) = run.prescan(&list, &Decisions::default(), &args, &elements);
+    assert_eq!((landmarks.placement_count(), left), (0, vec![7, 8]));
     assert_eq!(
         asked.load(Ordering::SeqCst),
         1,
@@ -551,8 +553,8 @@ fn a_failed_host_is_left_alone_for_the_run_and_no_download_starts_late() {
             entry_json("Q2", 8, &b, &home),
         ];
         let list = list_of(&entries, &home);
-        let (landmarks, held) = Run::new().prescan(&list, &Decisions::default(), &args, &elements);
-        assert_eq!((landmarks.placement_count(), held), (0, vec![7, 8]));
+        let (landmarks, left) = Run::new().prescan(&list, &Decisions::default(), &args, &elements);
+        assert_eq!((landmarks.placement_count(), left), (0, vec![7, 8]));
         assert_eq!(asked.load(Ordering::SeqCst), 1, "{status}");
     }
     // A run whose time for downloads is spent starts none.
@@ -603,18 +605,18 @@ fn a_drawing_with_a_block_this_build_does_not_know_is_not_placed_at_all() {
     let list = list_of(std::slice::from_ref(&listed), &home);
     let args = world_turned(TURN);
     let elements = [building(7, &args, Some("Q1"))];
-    let (landmarks, held) = Run::new().prescan(&list, &Decisions::default(), &args, &elements);
+    let (landmarks, left) = Run::new().prescan(&list, &Decisions::default(), &args, &elements);
     assert_eq!(
         (landmarks.placement_count(), replaced(&landmarks)),
         (0, vec![])
     );
-    assert_eq!((held, asked.load(Ordering::SeqCst)), (vec![7], 1));
+    assert_eq!((left, asked.load(Ordering::SeqCst)), (vec![7], 1));
     // Where the list names the drawing's blocks, such a drawing is not even asked for.
     let origin = r#""origin": [0, 0, 0]"#;
     let named = format!(r#"{origin}, "blocks": ["bricks", "block_of_tomorrow"]"#);
     let list = list_of(&[listed.replace(origin, &named)], &home);
-    let (landmarks, held) = Run::new().prescan(&list, &Decisions::default(), &args, &elements);
-    assert_eq!((landmarks.placement_count(), held), (0, vec![7]));
+    let (landmarks, left) = Run::new().prescan(&list, &Decisions::default(), &args, &elements);
+    assert_eq!((landmarks.placement_count(), left), (0, vec![7]));
     assert_eq!(asked.load(Ordering::SeqCst), 1);
 }
 
@@ -633,13 +635,13 @@ fn a_drawing_with_a_block_beyond_the_table_goes_only_into_a_world_that_takes_it(
         let list = list_of(&[entry], &home);
         let before = asked.load(Ordering::SeqCst);
         let elements = [building(7, &bedrock, Some("Q1"))];
-        let (landmarks, held) = Run::new().prescan(&list, &job, &bedrock, &elements);
-        assert_eq!((landmarks.placement_count(), held), (0, vec![7]));
+        let (landmarks, left) = Run::new().prescan(&list, &job, &bedrock, &elements);
+        assert_eq!((landmarks.placement_count(), left), (0, vec![7]));
         assert_eq!(asked.load(Ordering::SeqCst) - before, asked_for);
         let java = world_turned(TURN);
         let elements = [building(7, &java, Some("Q1"))];
-        let (landmarks, held) = Run::new().prescan(&list, &job, &java, &elements);
-        assert_eq!((landmarks.placement_count(), held), (1, vec![]));
+        let (landmarks, left) = Run::new().prescan(&list, &job, &java, &elements);
+        assert_eq!((landmarks.placement_count(), left), (1, vec![]));
     }
 }
 
@@ -695,9 +697,9 @@ fn a_building_a_drawing_before_it_covers_is_not_built_twice() {
         &[("building:part", "yes"), (ENTRY, "Q2")],
     );
     let elements = [building(7, &args, Some("Q1")), ProcessedElement::Way(part)];
-    let (landmarks, held) = Run::new().prescan(&list, &Decisions::default(), &args, &elements);
+    let (landmarks, left) = Run::new().prescan(&list, &Decisions::default(), &args, &elements);
     assert_eq!(landmarks.placement_count(), 1);
-    assert_eq!((replaced(&landmarks), held), (vec![7, 8], vec![]));
+    assert_eq!((replaced(&landmarks), left), (vec![7, 8], vec![]));
     assert_eq!(asked.load(Ordering::SeqCst), 1);
 }
 
@@ -735,8 +737,8 @@ fn the_pieces_of_a_job_place_a_drawing_or_leave_it_together() {
     for file in std::fs::read_dir(first.cache.path()).unwrap().flatten() {
         std::fs::copy(file.path(), dir.join(file.file_name())).unwrap();
     }
-    let (landmarks, held) = second.prescan(&list, &job, &args, &elements);
-    assert_eq!((landmarks.placement_count(), held), (1, vec![]));
+    let (landmarks, left) = second.prescan(&list, &job, &args, &elements);
+    assert_eq!((landmarks.placement_count(), left), (1, vec![]));
     // A piece that could not place it decides for the job: the next asks for nothing.
     let job = Decisions::in_dir(&tmp.path().join("b"));
     let late = Run {
@@ -746,8 +748,8 @@ fn the_pieces_of_a_job_place_a_drawing_or_leave_it_together() {
     assert_eq!(late.prescan(&list, &job, &args, &elements).1, vec![7]);
     assert_eq!(job.get("entry/Q1"), Some(false));
     let before = asked.load(Ordering::SeqCst);
-    let (landmarks, held) = Run::new().prescan(&list, &job, &args, &elements);
-    assert_eq!((landmarks.placement_count(), held), (0, vec![7]));
+    let (landmarks, left) = Run::new().prescan(&list, &job, &args, &elements);
+    assert_eq!((landmarks.placement_count(), left), (0, vec![7]));
     assert_eq!(asked.load(Ordering::SeqCst), before);
 }
 
@@ -763,8 +765,8 @@ fn a_piece_places_what_its_job_placed_whatever_its_own_ground() {
     let (x, z) = landmarks::world_anchor(LAT, LON, llbbox(), &args).unwrap();
     let slope = move |wx: i32, _: i32| 3 * (wx - x);
     let run = Run::new();
-    let (alone, held) = run.prescan_on(&list, &Decisions::default(), &args, &elements, &slope);
-    assert_eq!((alone.placement_count(), held), (0, vec![7]), "on its own");
+    let (alone, left) = run.prescan_on(&list, &Decisions::default(), &args, &elements, &slope);
+    assert_eq!((alone.placement_count(), left), (0, vec![7]), "on its own");
     let tmp = tempfile::tempdir().unwrap();
     let job = Decisions::in_dir(tmp.path());
     assert_eq!(
@@ -783,10 +785,10 @@ fn a_piece_places_what_its_job_placed_whatever_its_own_ground() {
         &[("building", "yes"), (ENTRY, "Q1")],
     );
     let east = [ProcessedElement::Way(east)];
-    let (piece, held) = run.prescan_on(&list, &job, &args, &east, &slope);
-    assert_eq!((piece.placement_count(), held), (1, vec![]));
-    let (alone, held) = run.prescan_on(&list, &Decisions::default(), &args, &east, &|_, _| 0);
-    assert_eq!((alone.placement_count(), held), (0, vec![7]), "on its own");
+    let (piece, left) = run.prescan_on(&list, &job, &args, &east, &slope);
+    assert_eq!((piece.placement_count(), left), (1, vec![]));
+    let (alone, left) = run.prescan_on(&list, &Decisions::default(), &args, &east, &|_, _| 0);
+    assert_eq!((alone.placement_count(), left), (0, vec![7]), "on its own");
 }
 
 // An anchor off the building leaves the drawing out; the building stands, from its values.
@@ -806,13 +808,13 @@ fn a_drawing_whose_anchor_is_off_its_building_is_left_and_the_values_stand() {
         z + 2,
         &[("building", "yes"), (ENTRY, "Q1")],
     );
-    let (landmarks, held) = Run::new().prescan(
+    let (landmarks, left) = Run::new().prescan(
         &list,
         &Decisions::default(),
         &args,
         &[ProcessedElement::Way(away)],
     );
-    assert_eq!((landmarks.placement_count(), held), (0, vec![7]));
+    assert_eq!((landmarks.placement_count(), left), (0, vec![7]));
     assert!(replaced(&landmarks).is_empty());
 }
 
@@ -860,13 +862,13 @@ fn no_test_asks_the_projects_host_and_an_empty_list_does_nothing() {
     let drawing = entry.drawing.as_ref().unwrap();
     let said = fetch(run.cache.path(), entry, drawing, &run_rules(drawing.bytes));
     assert_eq!(said.unwrap_err(), "not asked for in a test");
-    // A run without entries: no element is looked at and nothing is held.
+    // A run without entries looks at no element.
     let args = world_turned(TURN);
     let mut landmarks = LandmarkPrescan::default();
     let elements = [building(7, &args, Some("Q1"))];
     let xzbbox = XZBBox::rect_from_min_max(-4096, -4096, 4096, 4096).unwrap();
     let none = HashSet::new();
-    let out = prescan(
+    prescan(
         &elements,
         llbbox(),
         &xzbbox,
@@ -875,7 +877,7 @@ fn no_test_asks_the_projects_host_and_an_empty_list_does_nothing() {
         &mut landmarks,
         &|_, _| 0,
     );
-    assert!(out.held().is_empty() && landmarks.placement_count() == 0);
+    assert_eq!(landmarks.placement_count(), 0);
     assert!(crate::models_3d::entries::tall_models_in(
         &crate::osm_parser::OsmData::empty(),
         &args,
@@ -1015,12 +1017,12 @@ fn the_drawing_where_its_turn_fits_else_the_relief_else_the_values() {
         let args = world_turned(rotation);
         let before = asked.load(Ordering::SeqCst);
         let elements = [outlined(way, &args, Some("Q1"))];
-        let (landmarks, held) = Run::new().prescan(&list, &Decisions::default(), &args, &elements);
+        let (landmarks, left) = Run::new().prescan(&list, &Decisions::default(), &args, &elements);
         assert_eq!(landmarks.placement_count(), drawn, "{rotation}");
         assert_eq!(relief::plan_for(way).is_some(), relieved, "{rotation}");
         // Never both, never neither: the building is the drawing's or the generator's.
         assert_eq!(
-            held,
+            left,
             if drawn == 1 { vec![] } else { vec![way] },
             "{rotation}"
         );
@@ -1042,9 +1044,9 @@ fn a_drawing_that_turns_freely_goes_before_the_relief_at_any_turn() {
         let list = list_of(&[entry], &home);
         let args = world_turned(rotation);
         let elements = [outlined(way, &args, Some("Q1"))];
-        let (landmarks, held) = Run::new().prescan(&list, &Decisions::default(), &args, &elements);
+        let (landmarks, left) = Run::new().prescan(&list, &Decisions::default(), &args, &elements);
         assert_eq!(landmarks.placement_count(), 1, "{rotation}");
-        assert_eq!((relief::plan_for(way).is_some(), held), (false, vec![]));
+        assert_eq!((relief::plan_for(way).is_some(), left), (false, vec![]));
     }
 }
 
@@ -1095,11 +1097,11 @@ fn a_relief_that_does_not_hold_leaves_the_building_to_its_values() {
     let run = |way: u64, relief: &[u8], args: &Args, ground: &dyn Fn(i32, i32) -> i32| {
         let list = list_of(&[relieved_json("Q1", way, None, relief, &home)], &home);
         let elements = [outlined(way, args, Some("Q1"))];
-        let (landmarks, held) =
+        let (landmarks, left) =
             Run::new().prescan_on(&list, &Decisions::default(), args, &elements, ground);
         (
             landmarks.placement_count(),
-            held,
+            left,
             relief::plan_for(way).is_some(),
         )
     };
@@ -1128,14 +1130,14 @@ fn a_relief_that_does_not_hold_leaves_the_building_to_its_values() {
         &[("building", "yes"), (ENTRY, "Q1")],
     );
     let before = asked.load(Ordering::SeqCst);
-    let (_, held) = Run::new().prescan(
+    let (_, left) = Run::new().prescan(
         &list,
         &Decisions::default(),
         &args,
         &[ProcessedElement::Way(away)],
     );
     assert_eq!(
-        (held, relief::plan_for(8_815).is_some()),
+        (left, relief::plan_for(8_815).is_some()),
         (vec![8_815], false)
     );
     assert_eq!(asked.load(Ordering::SeqCst), before);
@@ -1167,9 +1169,9 @@ fn the_pieces_of_a_job_lay_a_relief_or_leave_it_together() {
     assert_eq!(job.get("relief/Q1"), Some(false));
     let list = list_of(&[relieved_json("Q1", 8_824, None, &relief, &home)], &home);
     let elements = [outlined(8_824, &args, Some("Q1"))];
-    let (_, held) = Run::new().prescan(&list, &job, &args, &elements);
+    let (_, left) = Run::new().prescan(&list, &job, &args, &elements);
     assert_eq!(
-        (held, relief::plan_for(8_824).is_some()),
+        (left, relief::plan_for(8_824).is_some()),
         (vec![8_824], false)
     );
 }
@@ -1221,10 +1223,10 @@ fn the_width_the_wall_has_is_fetched_alone_and_laid_one_to_one() {
     let (home, asked) = serve_any(files.iter().map(|f| f.1.clone()).collect());
     let list = list_of(&[widths_json("Q1", 8_831, &files, &home)], &home);
     let elements = [outlined(8_831, &args, Some("Q1"))];
-    let (_, held) = Run::new().prescan(&list, &Decisions::default(), &args, &elements);
+    let (_, left) = Run::new().prescan(&list, &Decisions::default(), &args, &elements);
     let plan = relief::plan_for(8_831).unwrap();
     assert_eq!(
-        (held, plan.tally.exact, plan.tally.shown),
+        (left, plan.tally.exact, plan.tally.shown),
         (vec![8_831], true, wall)
     );
     assert_eq!(asked.load(Ordering::SeqCst), 1);
@@ -1242,9 +1244,9 @@ fn the_width_the_wall_has_is_fetched_alone_and_laid_one_to_one() {
     let (home, asked) = serve_any(files.iter().map(|f| f.1.clone()).collect());
     let list = list_of(&[widths_json("Q1", 8_833, &files, &home)], &home);
     let elements = [outlined(8_833, &args, Some("Q1"))];
-    let (_, held) = Run::new().prescan(&list, &Decisions::default(), &args, &elements);
+    let (_, left) = Run::new().prescan(&list, &Decisions::default(), &args, &elements);
     assert_eq!(
-        (held, relief::plan_for(8_833).is_some()),
+        (left, relief::plan_for(8_833).is_some()),
         (vec![8_833], false)
     );
     assert_eq!(asked.load(Ordering::SeqCst), 0);
@@ -1260,8 +1262,8 @@ fn the_width_the_wall_has_is_fetched_alone_and_laid_one_to_one() {
         let (home, asked) = serve_any(files.iter().map(|f| f.1.clone()).collect());
         let list = list_of(&[widths_json("Q1", way, &files, &home)], &home);
         let elements = [outlined(way, &args, Some("Q1"))];
-        let (_, held) = Run::new().prescan(&list, &Decisions::default(), &args, &elements);
-        assert_eq!((held, relief::plan_for(way).is_some()), (vec![way], laid));
+        let (_, left) = Run::new().prescan(&list, &Decisions::default(), &args, &elements);
+        assert_eq!((left, relief::plan_for(way).is_some()), (vec![way], laid));
         assert_eq!(asked.load(Ordering::SeqCst), usize::from(laid));
     }
 }
@@ -1282,9 +1284,9 @@ fn a_piece_that_cannot_lay_the_relief_decides_for_its_job_and_landmarks_off_lay_
     assert_eq!(job.get("relief/Q1"), Some(false));
     let list = list_of(&[relieved_json("Q1", 8_842, None, &relief, &home)], &home);
     let elements = [outlined(8_842, &args, Some("Q1"))];
-    let (_, held) = Run::new().prescan(&list, &job, &args, &elements);
+    let (_, left) = Run::new().prescan(&list, &job, &args, &elements);
     assert_eq!(
-        (held, relief::plan_for(8_842).is_some()),
+        (left, relief::plan_for(8_842).is_some()),
         (vec![8_842], false)
     );
     // With landmarks off the relief is neither fetched nor laid.
@@ -1323,9 +1325,9 @@ fn every_piece_follows_its_job_drawing_relief_or_shell_and_a_file_counts_once_ke
     let tags = [("building", "yes"), (ENTRY, "Q1")];
     let away = rect_way(8_853, -400, -400, -390, -390, &tags);
     let list = list_of(&[relieved_json("Q1", 8_853, None, &relief, &home)], &home);
-    let (_, held) = Run::new().prescan(&list, &job, &args, &[ProcessedElement::Way(away)]);
+    let (_, left) = Run::new().prescan(&list, &job, &args, &[ProcessedElement::Way(away)]);
     assert_eq!(
-        (held, relief::plan_for(8_853).is_none()),
+        (left, relief::plan_for(8_853).is_none()),
         (vec![8_853], true)
     );
     // A file the cache cannot keep is no file to lay: the job leaves the relief out.
@@ -2544,163 +2546,6 @@ fn node_at(id: u64, (x, z): (i32, i32), tags: &[(&str, &str)]) -> ProcessedEleme
     })
 }
 
-/// The Wikidata models a run of `elements` places beside what the entries placed and held.
-fn models_left(elements: &[ProcessedElement], landmarks: &LandmarkPrescan, held: &[u64]) -> usize {
-    let mut taken = landmarks.suppressed().clone();
-    for e in elements.iter().filter(|e| held.contains(&e.id())) {
-        taken.insert((e.kind(), e.id()));
-    }
-    crate::models_3d::wikidata::prescan_stubbed(elements, &taken).placement_count()
-}
-
-// A model on a node or on an unlisted element of the same building is not placed with a drawing.
-#[test]
-fn a_placed_drawing_keeps_the_same_buildings_downloaded_model_out() {
-    let _floor = floor();
-    let (ax, az) = anchor();
-    // A ring of columns: its middle is drawn by none and lies on the building.
-    let size = [21, 2, 21];
-    let rim = |v: i16| v == 0 || v == 20;
-    let columns = (0..21).flat_map(|x| (0..21).map(move |z| (x, z)));
-    let schem = floor_of(size, columns.filter(|&(x, z)| rim(x) || rim(z)));
-    let (home, _) = serve_files(vec![schem.clone()]);
-    let entry = entry_with(&[("way", 7)], Some((&schem, size, [0, 0, 0])), None, &home)
-        .replace("\"Q1\"", "\"Q35525\"");
-    let list = list_of(&[entry], &home);
-    let corners = [(ax, az), (ax + 20, az), (ax + 20, az + 20), (ax, az + 20)];
-    let house = [("building", "yes"), (ENTRY, "Q35525")];
-    let beside = [(ax + 40, az), (ax + 50, az), (ax + 50, az + 9)];
-    // The first corner counts twice, so the middle is 10 blocks from the anchor both ways.
-    let around = [
-        (ax + 10, az - 90),
-        (ax + 110, az - 90),
-        (ax + 110, az + 210),
-        (ax - 90, az + 210),
-        (ax - 90, az - 90),
-    ];
-    let elements = [
-        ProcessedElement::Way(ring_way(7, &corners, &house)),
-        node_at(20, (ax + 10, az + 9), &[("wikidata", "Q866533")]),
-        node_at(21, (ax + 20, az + 4), &[("wikidata", "Q866533")]),
-        ProcessedElement::Way(ring_way(22, &around, &[("wikidata", "Q866533")])),
-        node_at(23, (ax + 70, az), &[("wikidata", "Q35525")]),
-        node_at(24, (ax + 30, az + 9), &[("wikidata", "Q866533")]),
-        ProcessedElement::Way(ring_way(25, &beside, &[("wikidata", "Q866533")])),
-        node_at(26, (ax + 10, az + 9), &[("amenity", "bench")]),
-    ];
-    let args = world_turned(TURN);
-    let none = Decisions::default();
-    let (placed, held) = Run::new().prescan(&list, &none, &args, &elements);
-    assert_eq!(
-        (placed.placement_count(), &held[..]),
-        (1, &[20, 21, 22, 23][..])
-    );
-    assert_eq!(models_left(&elements, &placed, &held), 2);
-    // Without the drawing every model is placed as before: the values hold their building alone.
-    let turned = world_turned(TURN + 45.0);
-    let (left, held) = Run::new().prescan(&list, &none, &turned, &elements);
-    assert_eq!((left.placement_count(), &held[..]), (0, &[7][..]));
-    assert_eq!(models_left(&elements, &left, &held), 6);
-}
-
-#[test]
-fn every_piece_of_a_job_keeps_the_same_models_out() {
-    let _floor = floor();
-    let (ax, az) = anchor();
-    let schem = house("minecraft:glass");
-    let (home, _) = serve_files(vec![schem.clone()]);
-    let entry = entry_with(
-        &[("way", 7)],
-        Some((&schem, [3, 2, 3], [0, 0, 0])),
-        None,
-        &home,
-    );
-    let list = list_of(&[entry], &home);
-    let args = world_turned(TURN);
-    // Its middle on the drawing, it reaches 150 blocks each way, into a piece far from the house.
-    let wide = [
-        (ax + 1, az - 20),
-        (ax + 151, az - 20),
-        (ax + 151, az + 43),
-        (ax - 149, az + 43),
-        (ax - 149, az - 20),
-    ];
-    let mut whole = ring_way(20, &wide, &[("wikidata", "Q866533")]);
-    let (key, value) = crate::models_3d::footprint_tag(whole.nodes.iter()).unwrap();
-    whole.tags.insert(key, value);
-    let house = building(7, &args, Some("Q1"));
-    let areas = job_areas(&[house, ProcessedElement::Way(whole)], ax - 100);
-    let held = |run: &Run, job: &Decisions, i: usize| {
-        let (landmarks, held) = run.prescan_area(&list, job, &args, &areas[i]);
-        (landmarks.placement_count(), held.contains(&20))
-    };
-    let single = held(&Run::new(), &Decisions::default(), 0);
-    assert_eq!(single, (1, true));
-    for order in [[1, 2], [2, 1]] {
-        let tmp = tempfile::tempdir().unwrap();
-        let (run, job) = (Run::new(), Decisions::in_dir(tmp.path()));
-        for i in order {
-            assert_eq!(
-                held(&run, &job, i),
-                (usize::from(i == 2), true),
-                "{order:?}"
-            );
-        }
-    }
-    // Where the job left the drawing out, the far piece leaves the model to the map.
-    let tmp = tempfile::tempdir().unwrap();
-    let job = Decisions::in_dir(tmp.path());
-    job.settle("entry/Q1", false, "a test");
-    for i in [1, 2] {
-        assert_eq!(held(&Run::new(), &job, i), (0, false));
-    }
-}
-
-// The piece that decides the pair leaves both out, so the model stays in one far from it too.
-#[test]
-fn a_far_piece_keeps_a_model_where_a_neighbours_file_is_not_to_be_had() {
-    let _floor = floor();
-    let (one, two) = (house_of("minecraft:bricks"), house_of("minecraft:glass"));
-    let (poor, _) = serve_files(vec![one.clone()]);
-    let (rich, _) = serve_files(vec![one.clone(), two.clone()]);
-    let args = one_world();
-    let held = |home: &str, decided: bool| {
-        let mut made = pair(&args, [&one, &two], home);
-        let ProcessedElement::Way(house) = &made.elements[0] else {
-            unreachable!()
-        };
-        let sum = |at: fn(&crate::osm_parser::ProcessedNode) -> i32| {
-            house.nodes[..4].iter().map(at).sum::<i32>() / 4
-        };
-        let (x, z) = (sum(|n| n.x), sum(|n| n.z));
-        // Its middle on the first house, it reaches 200 blocks each way.
-        let wide = [
-            (x, z - 21),
-            (x + 200, z - 21),
-            (x + 200, z + 42),
-            (x - 200, z + 42),
-            (x - 200, z - 21),
-        ];
-        let mut whole = ring_way(20, &wide, &[("wikidata", "Q866533")]);
-        let (key, value) = crate::models_3d::footprint_tag(whole.nodes.iter()).unwrap();
-        whole.tags.insert(key, value);
-        made.elements.push(ProcessedElement::Way(whole));
-        let list = list_of(&made.entries, home);
-        let tmp = tempfile::tempdir().unwrap();
-        let job = Decisions::in_dir(tmp.path());
-        if decided {
-            job.settle("entry/Q9200", true, "a test");
-        }
-        let far = &job_areas(&made.elements, x - 140)[1];
-        let (landmarks, held) = Run::new().prescan_area(&list, &job, &args, far);
-        assert_eq!(landmarks.placement_count(), 0);
-        held.contains(&20)
-    };
-    assert!(held(&rich, false));
-    assert!(!held(&poor, false));
-    assert!(held(&poor, true), "its job placed the drawing");
-}
-
 // Way 264650642 is the Hotel Chelsea, which the app builds itself.
 #[test]
 fn an_entry_that_gives_way_to_a_built_in_landmark_says_so_once() {
@@ -2724,8 +2569,8 @@ fn an_entry_that_gives_way_to_a_built_in_landmark_says_so_once() {
         let own = landmarks::prescan(&elements, &xzbbox, llbbox(), args, None);
         let taken = own.suppressed().contains(&("way", CHELSEA));
         let before = own.placement_count();
-        let (after, held) = Run::new().prescan_after(&list, job, &world, own);
-        assert_eq!((after.placement_count(), held), (before, vec![]));
+        let (after, _) = Run::new().prescan_after(&list, job, &world, own);
+        assert_eq!(after.placement_count(), before);
         taken
     };
     let line = |id: &str| format!("  Left the building entry of House {id} out: {BUILT_IN}");
@@ -3146,31 +2991,21 @@ fn a_turned_drawing_counts_by_where_its_cells_lie_on_the_map() {
 }
 
 #[test]
-fn a_downloaded_model_of_the_same_building_is_held_off_too() {
-    let _floor = floor();
-    let schem = house("minecraft:glass");
-    let (home, _) = serve_files(vec![schem.clone()]);
-    let list = list_of(&[entry_json("Q1", 7, &schem, &home)], &home);
-    let args = world_turned(TURN);
-    let (ax, az) = anchor();
-    let tags = [("building", "yes"), ("wikidata", "Q866533")];
-    let outline =
-        |id: u64, x: i32| ProcessedElement::Way(rect_way(id, x, az, x + 2, az + 2, &tags));
-    let elements = [
-        building(7, &args, None),
-        outline(8, ax),
-        outline(9, ax + 30),
-    ];
-    let xzbbox = XZBBox::rect_from_min_max(-4096, -4096, 4096, 4096).unwrap();
-    let world = World {
-        elements: &elements,
-        llbbox: llbbox(),
-        xzbbox: &xzbbox,
-        outlines: &HashSet::new(),
-        args: &args,
-        ground: &|_, _| 0,
-        job: None,
+fn only_a_run_that_places_drawings_fetches_them() {
+    let asks = |extra: &[&str]| {
+        let bbox = format!("--bbox={BBOX}");
+        let mut args = Args::parse_from([&["arnis", &bbox], extra].concat());
+        crate::args::apply_body_defaults(&mut args);
+        placed(&args)
     };
-    let (placed, held) = Run::new().prescan_in(&list, &Decisions::default(), &world);
-    assert_eq!((placed.placement_count(), held), (1, vec![8]));
+    assert!(asks(&[]));
+    for flag in [
+        "--no-buildings",
+        "--mode=blueprint",
+        "--mode=terrain-only",
+        "--scale=0.25",
+        "--no-3d",
+    ] {
+        assert!(!asks(&[flag]), "{flag}");
+    }
 }

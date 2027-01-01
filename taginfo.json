@@ -2510,7 +2510,7 @@
         },
         {
             "key": "wikidata",
-            "description": "Replaces known landmarks with bundled or Wikimedia Commons 3D models matched by Wikidata ID, and adds facade detail to buildings."
+            "description": "Replaces known landmarks with bundled 3D models matched by Wikidata ID, and adds facade detail to buildings."
         },
         {
             "key": "xmas:feature",

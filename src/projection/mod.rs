@@ -61,7 +61,8 @@ pub struct ProjectionSpec {
     /// Blocks of geometry kept past the world edge when clipping, so elements
     /// crossing it are built whole.
     pub clip_pad: i32,
-    /// The parser leaves 3D model footprints as mapped: a One World that places models.
+    /// The parser leaves the outlines of buildings the area cuts as mapped: a One World that
+    /// places models.
     pub model_footprints: bool,
 }
 

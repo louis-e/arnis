@@ -2216,25 +2216,6 @@ function initSettings() {
       `Share-alike applies to anything you publish that carries them.</p>` +
       mapillaryList
     ));
-
-    try {
-      const rows = await invoke("gui_get_3d_model_attributions");
-      if (Array.isArray(rows) && rows.length > 0) {
-        const items = rows.map(r => {
-          const lic = r.license_url
-            ? `<a href="${esc(r.license_url)}" target="_blank" rel="noopener noreferrer">${esc(r.license)}</a>`
-            : esc(r.license);
-          return `<li><b>${esc(r.label)}</b> — ${esc(r.artist)}, ${lic} (<a href="${esc(r.source_url)}" target="_blank" rel="noopener noreferrer">source</a>)</li>`;
-        }).join("");
-        runtime.insertAdjacentHTML("beforeend", credit(
-          "Bundled 3D Models (Wikimedia Commons via Wikidata P4896)",
-          `<p>Permissive-licensed models used to render famous landmarks. Voxelized and rescaled by Arnis.</p>` +
-          `<ul>${items}</ul>`
-        ));
-      }
-    } catch (e) {
-      console.warn("Failed to load 3D model attributions:", e);
-    }
   }
 
   function closeLicense() {

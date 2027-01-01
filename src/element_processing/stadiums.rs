@@ -775,7 +775,7 @@ impl Candidate<'_> {
     }
 }
 
-/// Plans every venue in the area. `already` holds elements a landmark or 3D model claims.
+/// Plans every venue in the area. `already` holds elements a landmark claims.
 pub fn prescan(elements: &[ProcessedElement], args: &Args, already: &HashSet<Key>) -> StadiumPlan {
     if !matches!(
         args.mode,

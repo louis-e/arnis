@@ -395,7 +395,7 @@ fn download(entry: &Listed, rules: &Rules, what: &str) -> Result<Option<Vec<u8>>
         };
     }
     let cap = entry.bytes.min(rules.format.max_bytes);
-    let body = read_body(resp, cap, Some(deadline)).map_err(|e| format!("{what}: {e}"));
+    let body = read_body(resp, cap, deadline).map_err(|e| format!("{what}: {e}"));
     match body? {
         Body::Whole(bytes) if (rules.format.is)(&bytes) => Ok(Some(bytes)),
         Body::Whole(_) => Err(FetchError::Failed(format!(

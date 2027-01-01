@@ -1,4 +1,4 @@
-//! Stream-to-disk scheduling for the post-merge placements (3D models, planes, landmarks).
+//! Stream-to-disk scheduling for the post-merge placements (planes, stadiums, landmarks).
 //!
 //! Each placement runs as soon as every region it may write to has merged all its tiles, so
 //! those regions are flushed during the tile loop instead of staying resident to the end.
