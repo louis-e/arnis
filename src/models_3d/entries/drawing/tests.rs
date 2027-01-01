@@ -676,6 +676,30 @@ fn bedrock_checks_the_drawings_file_as_well_as_its_listed_blocks() {
 }
 
 #[test]
+fn an_older_java_world_asks_only_for_the_drawings_its_game_has_the_blocks_for() {
+    use crate::java_version::JavaVersion::{V1_20_1, V1_21_1, V1_21_4};
+    let _floor = floor();
+    let origin = r#""origin": [0, 0, 0]"#;
+    for (block, since) in [("purpur_pillar", V1_20_1), ("polished_tuff", V1_21_1)] {
+        let file = house(&format!("minecraft:{block}"));
+        let (home, asked) = serve_files(vec![file.clone()]);
+        let named = format!(r#"{origin}, "blocks": ["bricks", "{block}"]"#);
+        let listed = entry_json("Q1", 7, &file, &home).replace(origin, &named);
+        let list = list_of(&[listed], &home);
+        for version in [V1_20_1, V1_21_1, V1_21_4] {
+            let mut args = world_turned(TURN);
+            args.mc_version = version;
+            let elements = [building(7, &args, Some("Q1"))];
+            let before = asked.load(Ordering::SeqCst);
+            let (landmarks, _) = Run::new().prescan(&list, &Decisions::default(), &args, &elements);
+            let takes = usize::from(version >= since);
+            assert_eq!(landmarks.placement_count(), takes, "{block} {version:?}");
+            assert_eq!(asked.load(Ordering::SeqCst) - before, takes);
+        }
+    }
+}
+
+#[test]
 fn a_building_a_drawing_before_it_covers_is_not_built_twice() {
     let _floor = floor();
     let (a, b) = (house("minecraft:glass"), house("minecraft:stone"));

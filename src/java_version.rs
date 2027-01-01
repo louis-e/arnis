@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::Mutex;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, clap::ValueEnum)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, clap::ValueEnum)]
 pub enum JavaVersion {
     /// 1.20.1, the version Forge modpacks are on.
     #[value(name = "1.20.1")]
@@ -132,6 +132,36 @@ pub fn block_before_1_20_3(name: &str) -> Option<&'static str> {
         "waxed_exposed_copper_door" => Some("iron_door"),
         "polished_tuff_slab" => Some("polished_deepslate_slab"),
         _ => block_before_1_21_4(name),
+    }
+}
+
+/// The oldest version that has this block of 1.21.4 under its name and with its states.
+pub fn block_since(name: &str) -> JavaVersion {
+    // An item frame has a block's model file and is none.
+    const SINCE_1_21_4: [&str; 5] = ["pale_", "resin_", "eyeblossom", "creaking_", "item_frame"];
+    // A barrier could not hold water before.
+    const SINCE_1_21_1: [&str; 13] = [
+        "tuff_",
+        "_tuff",
+        "chiseled_copper",
+        "copper_bulb",
+        "copper_door",
+        "copper_grate",
+        "copper_trapdoor",
+        "barrier",
+        "crafter",
+        "heavy_core",
+        "short_grass",
+        "trial_spawner",
+        "vault",
+    ];
+    let any = |parts: &[&str]| parts.iter().any(|part| name.contains(part));
+    if any(&SINCE_1_21_4) {
+        JavaVersion::V1_21_4
+    } else if any(&SINCE_1_21_1) {
+        JavaVersion::V1_21_1
+    } else {
+        JavaVersion::V1_20_1
     }
 }
 
@@ -663,6 +693,91 @@ mod tests {
             }
         }
         assert_eq!(stand_ins, 3);
+    }
+
+    #[test]
+    fn a_block_is_as_old_as_the_games_that_have_it() {
+        let (old, new) = (fixture_1_20_1(), fixture());
+        // Heads learned to be powered, which no drawing writes.
+        let states = |game: &serde_json::Value, name: &str| {
+            let mut states = game["blocks"].get(name)?.as_object().unwrap().clone();
+            if name.ends_with("_head") || name.ends_with("_skull") {
+                states.remove("powered");
+            }
+            Some(states)
+        };
+        let names = include_str!("../assets/minecraft/blocks_1_21_4.txt").lines();
+        let mut count = [0; 3];
+        for name in names {
+            let since = match (states(&old, name), states(&new, name)) {
+                (Some(old), Some(new)) if old == new => JavaVersion::V1_20_1,
+                (_, Some(_)) => JavaVersion::V1_21_1,
+                _ => JavaVersion::V1_21_4,
+            };
+            assert_eq!(block_since(name), since, "{name}");
+            for version in [JavaVersion::V1_20_1, JavaVersion::V1_21_1] {
+                // Never under another name where the game has it.
+                assert!(version < since || block_name_for(name, version) == name);
+            }
+            count[since as usize] += 1;
+        }
+        assert_eq!(count, [1001, 59, 37]);
+    }
+
+    /// Check a local delivery before publishing it: every block an older game would get of its
+    /// files, and the states of those beyond the table.
+    #[test]
+    #[ignore = "set ARNIS_TEST_DELIVERY to a folder with building_entries.json and files/"]
+    fn check_older_java_delivery() {
+        let root = std::path::PathBuf::from(std::env::var_os("ARNIS_TEST_DELIVERY").unwrap());
+        let raw = std::fs::read(root.join("building_entries.json")).unwrap();
+        let list: serde_json::Value = serde_json::from_slice(&raw).unwrap();
+        let games = [
+            (JavaVersion::V1_20_1, fixture_1_20_1()),
+            (JavaVersion::V1_21_1, fixture()),
+        ];
+        let (mut taken, mut wrong) = ([0; 2], std::collections::BTreeSet::new());
+        for entry in list["entries"].as_array().unwrap() {
+            let d = &entry["drawing"];
+            let Some(hash) = d["sha256"].as_str() else {
+                continue;
+            };
+            let bytes = std::fs::read(root.join("files").join(format!("{hash}.schem"))).unwrap();
+            let ground = d["origin"][1].as_i64().unwrap() as i32;
+            let (drawing, _, needs) =
+                crate::structures::schematic::load_drawing(&bytes, 32 << 20, true, ground)
+                    .unwrap_or_else(|e| panic!("{hash}: {e}"));
+            for (i, (version, game)) in games.iter().enumerate() {
+                if needs.java > *version {
+                    continue;
+                }
+                taken[i] += 1;
+                for item in &drawing.palette {
+                    let name = item.block.name();
+                    let saved = block_name_for(name, *version);
+                    let states = &game["blocks"][saved];
+                    if !states.is_object() {
+                        wrong.insert(format!("{}: {saved}", version.name()));
+                    }
+                    let Some(Value::Compound(own)) = item.properties.as_deref() else {
+                        continue;
+                    };
+                    for (k, v) in own.iter().filter(|_| item.block.beyond_table()) {
+                        let Value::String(v) = v else {
+                            panic!("{k} is no text")
+                        };
+                        let has = states[k]
+                            .as_array()
+                            .is_some_and(|all| all.contains(&v.as_str().into()));
+                        if !has {
+                            wrong.insert(format!("{}: {saved}[{k}={v}]", version.name()));
+                        }
+                    }
+                }
+            }
+        }
+        println!("1.20.1 takes {} drawings, 1.21.1 {}", taken[0], taken[1]);
+        assert!(wrong.is_empty(), "{wrong:#?}");
     }
 
     fn fixture_1_20_1() -> serde_json::Value {

@@ -21,7 +21,8 @@ use crate::models_3d::footprint::Bbox;
 use crate::osm_parser::ProcessedElement;
 use crate::structures::schematic::{
     load_drawing, load_palettized, load_palettized_in_box, rotate_drawing_props, rotate_props,
-    turn_drawings, turned_blocks, DrawingFile, DrawingPalette, PalettizedSchematic, OTHER_SIZE,
+    turn_drawings, turned_blocks, BlockNeeds, DrawingFile, DrawingPalette, PalettizedSchematic,
+    OTHER_SIZE,
 };
 use crate::world_editor::WorldEditor;
 
@@ -60,8 +61,8 @@ struct RunDrawing {
     footing: Vec<(i16, i16)>,
     /// One bit per column that holds a block, x fastest.
     columns: Vec<u64>,
-    /// The palette required by the actual schematic, after rotation.
-    required: DrawingPalette,
+    /// What the actual schematic's blocks need, after rotation.
+    required: BlockNeeds,
     /// Its layer that stands on the ground, and the highest that holds a block.
     ground_y: i32,
     top_y: i32,
@@ -2510,6 +2511,11 @@ pub(crate) fn drawing_palette(args: &Args) -> DrawingPalette {
     }
 }
 
+/// Whether a world of `args` takes such blocks, one for an older Java version those its game has.
+pub(crate) fn takes_blocks(args: &Args, needs: BlockNeeds) -> bool {
+    needs.palette <= drawing_palette(args) || (args.java() && needs.java <= args.mc_version)
+}
+
 pub(crate) const BEYOND_TABLE: &str = "it uses blocks without a mapping for this world format";
 
 /// Most blocks a drawing spans along x, y and z: as high as the tall world from flat ground at Y -62.
@@ -2641,11 +2647,8 @@ impl FreeTurn {
         Ok(cells)
     }
 
-    /// Every drawing turned, this one's blocks and their required palette.
-    fn load(
-        &self,
-        named: bool,
-    ) -> Result<(TurnedGroup, PalettizedSchematic, DrawingPalette), String> {
+    /// Every drawing turned, this one's blocks and what they need.
+    fn load(&self, named: bool) -> Result<(TurnedGroup, PalettizedSchematic, BlockNeeds), String> {
         let turned = self.turned()?;
         let cells = turned.get(self.which).ok_or("it is not of its own group")?;
         let (parsed, required) = turned_blocks(cells, named)?;
@@ -2662,7 +2665,7 @@ impl RunDrawing {
             free: None,
             footing: Vec::new(),
             columns: Vec::new(),
-            required: DrawingPalette::Shared,
+            required: BlockNeeds::TABLE,
             ground_y,
             top_y: 0,
             top_door: None,
@@ -2690,7 +2693,7 @@ impl RunDrawing {
             free: Some(free),
             footing: Vec::new(),
             columns: Vec::new(),
-            required: DrawingPalette::Shared,
+            required: BlockNeeds::TABLE,
             ground_y: origin[1],
             top_y: 0,
             top_door: None,
@@ -2702,7 +2705,7 @@ impl RunDrawing {
     fn with_columns(
         mut self,
         parsed: &PalettizedSchematic,
-        required: DrawingPalette,
+        required: BlockNeeds,
     ) -> Result<RunDrawing, String> {
         let (size, ground_y) = (self.size, self.ground_y);
         self.required = required;
@@ -2768,7 +2771,7 @@ impl RunDrawing {
     }
 
     /// The file's blocks, how many come before the shared, and whether any needs its name.
-    fn load(&self, named: bool) -> Result<(PalettizedSchematic, usize, DrawingPalette), String> {
+    fn load(&self, named: bool) -> Result<(PalettizedSchematic, usize, BlockNeeds), String> {
         if let Some(free) = &self.free {
             let (turned, parsed, required) = free.load(named)?;
             let own = turned[free.which].voxels.len();
@@ -3149,7 +3152,7 @@ impl LandmarkPrescan {
                 (run, origin, args.rotation, 0)
             }
         };
-        if run.required > drawing_palette(args) {
+        if !takes_blocks(args, run.required) {
             return Err(BEYOND_TABLE.to_string());
         }
         // Drawings turned as one stand on one anchor.
@@ -6932,8 +6935,8 @@ mod tests {
         assert!(!crate::block_definitions::Block::is_drawn("chorus_plant"));
     }
 
-    // A block of the game the table lacks goes into a Java world for the newest version under
-    // its own name and state; no other world takes the drawing.
+    // A block of the game the table lacks goes into a Java world under its own name and state;
+    // no other format takes the drawing.
     #[test]
     fn a_block_beyond_the_table_goes_into_a_java_world_by_its_name() {
         let cells = [
@@ -6973,13 +6976,49 @@ mod tests {
             Some(kelp)
         );
 
-        let mut older = world_turned(CHELSEA_BBOX, 61.0);
-        older.mc_version = crate::java_version::JavaVersion::V1_21_1;
         let mut bedrock = world_turned(CHELSEA_BBOX, 61.0);
         bedrock.bedrock = true;
-        for args in [older, bedrock] {
-            let left = judged(&d, &args, llbbox);
-            assert_eq!(left.err().as_deref(), Some(BEYOND_TABLE));
+        let left = judged(&d, &bedrock, llbbox);
+        assert_eq!(left.err().as_deref(), Some(BEYOND_TABLE));
+    }
+
+    // Square to the world and turned freely.
+    #[test]
+    fn a_world_for_an_older_game_takes_the_drawings_that_game_has_every_block_of() {
+        use crate::java_version::JavaVersion::{V1_20_1, V1_21_1, V1_21_4};
+        let llbbox = LLBBox::new(40.7432, -73.9983, 40.7454, -73.9953).unwrap();
+        // The first versions, and whether Bedrock and the others take it.
+        for (state, since, bedrock, others) in [
+            ("minecraft:stone", V1_20_1, true, true),
+            // In the table, where an older game gets its stand-in.
+            ("minecraft:pale_oak_planks", V1_20_1, true, true),
+            ("minecraft:prismarine_wall[up=true]", V1_20_1, true, false),
+            ("minecraft:purpur_pillar[axis=x]", V1_20_1, false, false),
+            ("minecraft:polished_tuff", V1_21_1, true, false),
+            ("minecraft:pale_oak_door[half=lower]", V1_21_4, true, false),
+            ("minecraft:resin_clump[up=true]", V1_21_4, false, false),
+        ] {
+            let cells = [([0i16, 0, 0], "minecraft:bricks"), ([1, 0, 0], state)];
+            let schem = crate::structures::schematic::test_schem([2, 1, 1], &cells);
+            for rotation in [-29.0, 4.0] {
+                let mut d = drawing_of(&schem, [2, 1, 1], -29.0, state);
+                d.turns_freely = true;
+                let world = |change: &dyn Fn(&mut Args)| {
+                    let mut args = world_turned(CHELSEA_BBOX, rotation);
+                    change(&mut args);
+                    let judged = judged(&d, &args, llbbox);
+                    let why = judged.err();
+                    assert!(why.as_deref().is_none_or(|w| w == BEYOND_TABLE), "{why:?}");
+                    why.is_none()
+                };
+                for version in [V1_20_1, V1_21_1, V1_21_4] {
+                    let takes = world(&|args| args.mc_version = version);
+                    assert_eq!(takes, version >= since, "{state} {version:?}");
+                }
+                assert_eq!(world(&|args| args.bedrock = true), bedrock, "{state}");
+                assert_eq!(world(&|args| args.luanti = true), others, "{state}");
+                assert_eq!(world(&|args| args.hytale = true), others, "{state}");
+            }
         }
     }
 

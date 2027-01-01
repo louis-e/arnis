@@ -908,7 +908,7 @@ mod tests {
             .filter(|b| b.try_name().is_some());
         let extra = DRAWING_BLOCKS.lines().map(|name| {
             assert_eq!(
-                crate::structures::schematic::drawing_block_listed(name),
+                crate::structures::schematic::drawing_block_listed(name).map(|needs| needs.palette),
                 Ok(crate::structures::schematic::DrawingPalette::Bedrock),
                 "{name}"
             );
@@ -962,7 +962,7 @@ mod tests {
             };
             for name in d["blocks"].as_array().unwrap() {
                 let name = name.as_str().unwrap();
-                if drawing_block_listed(name).unwrap() > DrawingPalette::Bedrock {
+                if drawing_block_listed(name).unwrap().palette > DrawingPalette::Bedrock {
                     missing.insert(name.to_owned());
                 }
             }
@@ -974,7 +974,7 @@ mod tests {
                 .unwrap_or_else(|e| panic!("{hash}: {e}"));
             for item in drawing.palette {
                 let name = item.block.name();
-                if drawing_block_listed(name).unwrap() > DrawingPalette::Bedrock {
+                if drawing_block_listed(name).unwrap().palette > DrawingPalette::Bedrock {
                     missing.insert(name.to_owned());
                     continue;
                 }

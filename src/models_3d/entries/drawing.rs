@@ -549,9 +549,9 @@ fn draw(
         return Err(UNFIT[1].to_string());
     }
     // What the list says of its blocks spares the download; the file is checked all the same.
-    let available = landmarks::drawing_palette(args);
     for name in &drawing.blocks {
-        if crate::structures::schematic::drawing_block_listed(name)? > available {
+        let needs = crate::structures::schematic::drawing_block_listed(name)?;
+        if !landmarks::takes_blocks(args, needs) {
             return Err(landmarks::BEYOND_TABLE.to_string());
         }
     }
