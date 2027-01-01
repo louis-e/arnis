@@ -16,7 +16,8 @@
 //! without it, of scaled vanilla blocks on Java and of plain blocks elsewhere.
 
 use crate::block_definitions::{
-    BRICK_WALL, COBBLESTONE_WALL, DIORITE_WALL, IRON_BARS, LIGHT_GRAY_CONCRETE, WHITE_WALL_BANNER,
+    BLACK_CONCRETE, BRICK_WALL, COBBLESTONE_WALL, DIORITE_WALL, IRON_BARS, LIGHT_GRAY_CONCRETE,
+    RED_CONCRETE, WHITE_WALL_BANNER,
 };
 use crate::element_processing::cars::drivable;
 use crate::element_processing::highways::highway_block_range;
@@ -1331,7 +1332,8 @@ fn cardinal((dx, dz): (f64, f64)) -> (&'static str, (i32, i32)) {
 }
 
 /// One gate standing open, of plain blocks: a post as the traffic lights have, the cross on
-/// a banner facing the traffic, and the boom standing up behind it, white and red walls.
+/// a banner facing the traffic, two red lights side by side on top, and the boom standing up
+/// behind it, white and red walls.
 fn place_blocks(editor: &mut WorldEditor, gate: &Gate, booms: bool, size: f64) {
     let (x, z) = gate.post;
     let ground = editor.get_absolute_y(x, 0, z);
@@ -1351,6 +1353,13 @@ fn place_blocks(editor: &mut WorldEditor, gate: &Gate, booms: bool, size: f64) {
         "white",
         &[("red", "minecraft:cross")],
     );
+    // The lamps, five blocks up to clear the road: red, black, red across it.
+    editor.set_block_absolute(IRON_BARS, x, head + 1, z, None, None);
+    editor.set_block_absolute(BLACK_CONCRETE, x, head + 2, z, None, None);
+    for side in [-1, 1] {
+        let (lx, lz) = (x + side * fz.abs(), z + side * fx.abs());
+        editor.set_block_absolute(RED_CONCRETE, lx, head + 2, lz, None, None);
+    }
     if !booms {
         return;
     }
@@ -1868,6 +1877,12 @@ mod tests {
             assert_eq!(at(x, ground + 3, z), Some(LIGHT_GRAY_CONCRETE));
             let (_, (fx, fz)) = cardinal(gate.facing);
             assert_eq!(at(x + fx, ground + 3, z + fz), Some(WHITE_WALL_BANNER));
+            // Two red lights side by side across the way the traffic comes.
+            for side in [-1, 1] {
+                let (lx, lz) = (x + side * fz.abs(), z + side * fx.abs());
+                assert_eq!(at(lx, ground + 5, lz), Some(RED_CONCRETE));
+            }
+            assert_eq!(at(x, ground + 5, z), Some(BLACK_CONCRETE));
             // The boom behind the mast, off the road, white at the foot and red at the top.
             let (bx, bz) = (x - fx, z - fz);
             assert!(!mask.contains(bx, bz));
