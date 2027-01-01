@@ -1669,14 +1669,14 @@ pub fn parse_osm_data(
         // cuts; a plain run keeps what it has.
         let field =
             is_closed_ring(&nodes) && crate::element_processing::field_texture::is_field(&tags);
-        let cut_building = projection.model_footprints
-            && crate::models_3d::may_be_hidden(&tags)
+        let cut_building = projection.whole_outlines
+            && crate::models_3d::is_building(&tags)
             && nodes
                 .iter()
                 .any(|n| !clip_bbox.contains(&XZPoint::new(n.x, n.z)));
         let whole = (field || cut_building).then(|| nodes.clone());
         // Every piece decides by the same nodes whether it stands on a building.
-        let railing = projection.model_footprints
+        let railing = projection.whole_outlines
             && crate::landmarks::stands_on_a_roof(&tags)
             && nodes
                 .iter()
@@ -1978,9 +1978,9 @@ pub fn parse_osm_data(
             ));
             let mut tags = tags.clone();
             // The members of a cut building keep only what the area holds of them.
-            let cut_building = projection.model_footprints
+            let cut_building = projection.whole_outlines
                 && !keep_unclipped
-                && crate::models_3d::may_be_hidden(&tags)
+                && crate::models_3d::is_building(&tags)
                 && element.members.iter().zip(&roles).any(|(m, role)| {
                     let way = ways_map.get(&m.r#ref).filter(|_| role.is_some());
                     way.is_some_and(|w| {
@@ -1997,7 +1997,7 @@ pub fn parse_osm_data(
                     .filter_map(|(m, _)| ways_map.get(&m.r#ref))
                     .flat_map(|w| w.nodes.iter());
                 tags.extend(crate::models_3d::footprint_tag(whole));
-                tags.extend(model_outline(&element.members, &roles, &ways_map));
+                tags.extend(whole_outline(&element.members, &roles, &ways_map));
             }
             processed_elements.push(ProcessedElement::Relation(ProcessedRelation {
                 id: element.id,
@@ -4223,8 +4223,8 @@ fn assemble_area_rings(
     assembled
 }
 
-/// The outline tag of a relation; none when an outer way is missing.
-fn model_outline(
+/// The outline tag of a relation the area cuts; none when an outer way is missing.
+fn whole_outline(
     members: &[OsmMember],
     roles: &[Option<ProcessedMemberRole>],
     ways_map: &IdMap<Arc<ProcessedWay>>,
@@ -6368,7 +6368,7 @@ mod osm_xml_tests {
             origin: Some((48.0, 11.0)),
             scale: 1.0,
             clip_pad: crate::one_world::CLIP_PAD_BLOCKS,
-            model_footprints: true,
+            whole_outlines: true,
         };
         let area = |bbox: LLBBox| parse_osm_data(parse(ACROSS_THE_SEAM).0, bbox, false, &spec).0;
         let west = area(LLBBox::new(47.995, 10.99, 48.005, 11.0).unwrap());

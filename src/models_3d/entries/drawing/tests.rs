@@ -1802,7 +1802,7 @@ fn a_pieces_views_are_its_single_runs_parse_and_its_rings_go_by_its_generators_i
         origin: Some((48.0, 11.0)),
         scale: 1.0,
         clip_pad: crate::one_world::CLIP_PAD_BLOCKS,
-        model_footprints: true,
+        whole_outlines: true,
     };
     let proj = spec.mercator(&llbbox());
     let mut raw: Vec<String> = Vec::new();

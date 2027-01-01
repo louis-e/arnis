@@ -222,7 +222,7 @@ mod tests {
             origin: Some((48.0, 11.0)),
             scale: 1.0,
             clip_pad: crate::one_world::CLIP_PAD_BLOCKS,
-            model_footprints: true,
+            whole_outlines: true,
         };
         let bbox = LLBBox::new(47.9995, 10.9985, 48.0005, 11.0).unwrap();
         let data = || serde_json::from_str::<OsmData>(raw).unwrap();
@@ -257,13 +257,13 @@ mod tests {
                 "tags": {"barrier": "fence", "min_height": "20"}}
         ]}"#;
         let bbox = LLBBox::new(47.9995, 10.9985, 48.0005, 11.0).unwrap();
-        let ends = |model_footprints: bool| {
+        let ends = |whole_outlines: bool| {
             let spec = ProjectionSpec {
                 kind: ProjectionKind::WebMercator,
                 origin: Some((48.0, 11.0)),
                 scale: 1.0,
                 clip_pad: crate::one_world::CLIP_PAD_BLOCKS,
-                model_footprints,
+                whole_outlines,
             };
             let data = serde_json::from_str::<OsmData>(raw).unwrap();
             let (elements, ..) = parse_osm_data(data, bbox, false, &spec);

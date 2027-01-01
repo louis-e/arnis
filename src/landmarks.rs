@@ -2387,7 +2387,7 @@ impl LandmarkPrescan {
             let drawn = |(x, z)| bounds.contains(x, z) && laid.covers(run, x, z);
             for e in elements {
                 let tags = e.tags();
-                if !crate::models_3d::may_be_hidden(tags) {
+                if !crate::models_3d::is_building(tags) {
                     continue;
                 }
                 let Some(overlap) = Bbox::of(e).and_then(|b| b.intersection(*bounds)) else {

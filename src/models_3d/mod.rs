@@ -17,8 +17,8 @@ use std::path::{Path, PathBuf};
 /// mapped, "min_x min_z max_x max_z". With the outline beside it every piece builds it alike.
 const FOOTPRINT_TAG: &str = "arnis:model_footprint";
 
-/// Whether an element with these tags is a building or a part of one, which a model may cut into.
-pub(crate) fn may_be_hidden(tags: &HashMap<String, String>) -> bool {
+/// Whether an element with these tags is a building or a part of one.
+pub(crate) fn is_building(tags: &HashMap<String, String>) -> bool {
     tags.contains_key("building") || tags.contains_key("building:part")
 }
 
