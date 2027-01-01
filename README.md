@@ -19,6 +19,11 @@ Download the [latest release](https://github.com/louis-e/arnis/releases/) or [co
 Choose your area on the map using the rectangle tool, then simply click on <i>Start Generation</i>!
 Additionally, you can customize various generation settings, such as world scale, spawn point, or building interior generation.
 
+#### Windows Smart App Control & SmartScreen
+If Windows Smart App Control or SmartScreen flags or blocks `arnis.exe` on Windows 11 due to a test code-signing certificate:
+1. Click **More info** on the Windows SmartScreen dialog and select **Run anyway**.
+2. Alternatively, right-click `arnis.exe` -> **Properties** -> check **Unblock** -> click **Apply**.
+
 ## 📚 Documentation
 
 <img src="assets/git/documentation.png" width="100%" alt="Banner">
