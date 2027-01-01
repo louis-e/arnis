@@ -66,7 +66,39 @@ pub(crate) fn try_place_connected(
     }
     refresh(editor, block, x, y, z);
     refresh_neighbours(editor, x, y, z, |n| family(n) == family(block));
+    if is_wall(block) {
+        // Its neighbours reach over the course below too, now that they join it.
+        refresh_covered(editor, x, y - 1, z);
+        for (dx, dz) in SIDES {
+            refresh_covered(editor, x + dx, y - 1, z + dz);
+        }
+    }
     true
+}
+
+fn is_wall(block: Block) -> bool {
+    block.name().ends_with("_wall")
+}
+
+/// Rejoins the wall at (x, y, z), if there is one, once something stands on it.
+pub(crate) fn refresh_covered(editor: &mut WorldEditor, x: i32, y: i32, z: i32) {
+    if let Some(wall) = editor.get_block_absolute(x, y, z).filter(|&b| is_wall(b)) {
+        refresh(editor, wall, x, y, z);
+    }
+}
+
+/// The sides of a wall that what stands on it covers. The game draws those up to the full
+/// height; a low side there leaves a slit between two courses.
+fn covered_sides(editor: &WorldEditor, x: i32, y: i32, z: i32) -> [bool; 4] {
+    match editor.get_block_absolute(x, y + 1, z) {
+        Some(above) if is_wall(above) => SIDES.map(|(dx, dz)| {
+            editor
+                .get_block_absolute(x + dx, y + 1, z + dz)
+                .is_some_and(|b| joins(above, b) && !is_gate(b))
+        }),
+        Some(above) => [whole_block(above) || above.name().ends_with("_slab"); 4],
+        None => [false; 4],
+    }
 }
 
 /// Places a closed fence gate (into an empty cell) in a run along x, or else along z,
@@ -221,7 +253,24 @@ fn refresh(editor: &mut WorldEditor, block: Block, x: i32, y: i32, z: i32) {
             .is_some_and(|b| joins(block, b))
     });
     let sides = tie_run_ends(editor, x, y, z, sides);
-    editor.set_block_with_properties_absolute(joined(block, sides), x, y, z, Some(&[block]), None);
+    let mut state = joined(block, sides);
+    if is_wall(block) {
+        let covered = covered_sides(editor, x, y, z);
+        let low = state
+            .properties
+            .as_deref()
+            .filter(|_| covered.contains(&true));
+        if let Some(Value::Compound(low)) = low {
+            let mut tall = low.clone();
+            for (i, key) in ["north", "south", "east", "west"].into_iter().enumerate() {
+                if sides[i] && covered[i] {
+                    tall.insert(key.to_string(), Value::String("tall".to_string()));
+                }
+            }
+            state.properties = Some(intern_props(Value::Compound(tall)));
+        }
+    }
+    editor.set_block_with_properties_absolute(state, x, y, z, Some(&[block]), None);
 }
 
 /// A wall, fence, bar or pane joined on the given north, south, east and west sides.
@@ -438,6 +487,26 @@ mod tests {
         );
         assert_eq!(end["west"], "none");
         assert_eq!(end["up"], "true");
+    }
+
+    #[test]
+    fn courses_of_a_wall_leave_no_slit_between_them() {
+        let xzbbox = XZBBox::rect_from_xz_lengths(20.0, 20.0).unwrap();
+        let llbbox = LLBBox::new(54.6, 9.9, 54.61, 9.91).unwrap();
+        let mut editor = WorldEditor::new(PathBuf::from("/dev/null/unused"), &xzbbox, llbbox);
+        for x in 5..=8 {
+            for y in 3..=4 {
+                place_connected(&mut editor, STONE_BRICK_WALL, x, y, 5);
+            }
+        }
+        place_connected(&mut editor, STONE_BRICK_WALL, 9, 3, 5);
+        // The course under another one reaches its full height where they run on.
+        let low = props_of(&editor, 6, 3, 5);
+        assert_eq!((&*low["east"], &*low["west"]), ("tall", "tall"));
+        assert_eq!(low["north"], "none");
+        // The top course, and a side nothing stands over, stay low.
+        assert_eq!(props_of(&editor, 6, 4, 5)["east"], "low");
+        assert_eq!(props_of(&editor, 9, 3, 5)["west"], "low");
     }
 
     #[test]

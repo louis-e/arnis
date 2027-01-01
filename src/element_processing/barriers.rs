@@ -3,7 +3,7 @@ use crate::bresenham::bresenham_line;
 use crate::coordinate_system::cartesian::XZBBox;
 use crate::element_processing::bridges::{is_bridge_way, BridgeSurfaceMap};
 use crate::element_processing::connected_blocks::{
-    four_connected_line, is_connectable, place_connected, place_gate,
+    four_connected_line, is_connectable, place_connected, place_gate, refresh_covered,
 };
 use crate::element_processing::fortifications;
 use crate::element_processing::highways::{
@@ -424,6 +424,7 @@ pub fn generate_barriers(
                     None,
                     None,
                 );
+                refresh_covered(editor, bx, base + lift + wall_height + step, bz);
             }
         }
         // Gates go in last, so they join the posts on both sides.
