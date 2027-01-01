@@ -3900,6 +3900,7 @@ fn gui_start_generation(
                 if args.prewarm {
                     return prewarmed(&args, bbox);
                 }
+                offline_complete()?;
                 let mut ground = ground.inspect_err(|e| emit_gui_error(e))?;
                 let mut args = args;
                 settle(&mut args, &ground)?;

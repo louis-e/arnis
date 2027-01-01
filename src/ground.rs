@@ -2897,22 +2897,6 @@ mod tests {
         settle_build_height(&mut args, &ground, &bbox, bedrock, tmp.path(), None).unwrap();
         assert!(args.disable_height_limit);
     }
-
-    #[test]
-    fn without_elevation_there_is_no_ground() {
-        let _net = crate::net::PERMIT_TEST_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        let _floor = crate::world_editor::FLOOR_TEST_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        let uncached = LLBBox::new(-48.877, -123.394, -48.876, -123.393).unwrap();
-        let peaks = crate::elevation::PeakSource::none();
-        crate::net::set_offline(true);
-        let ground = generate_ground_data(&parse(&[]), uncached, &peaks);
-        crate::net::set_offline(false);
-        assert!(ground.is_err());
-    }
 }
 
 #[cfg(test)]

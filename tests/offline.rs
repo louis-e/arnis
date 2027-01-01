@@ -3,6 +3,28 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 #[test]
+fn unavailable_elevation_stops_before_writing_a_flat_world() {
+    // Outside the Mars raster the provider fails before any network or cache
+    // access. Exercise the generation error path independently of offline misses.
+    let tmp = tempfile::tempdir().unwrap();
+    let out = tmp.path().join("saves");
+    std::fs::create_dir(&out).unwrap();
+    let run = Command::new(env!("CARGO_BIN_EXE_arnis"))
+        .env("ARNIS_CACHE_ROOT", tmp.path().join("cache"))
+        .env("ARNIS_NO_UPDATE_CHECK", "1")
+        .args(["--offline", "--body", "mars", "--bbox", "88.1,0,88.3,1"])
+        .arg("--output-dir")
+        .arg(&out)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(!run.status.success());
+    assert!(stderr.contains("Elevation unavailable"), "{stderr}");
+    assert!(!String::from_utf8_lossy(&run.stdout).contains("Done!"));
+    assert!(std::fs::read_dir(out).unwrap().next().is_none());
+}
+
+#[test]
 fn offline_with_empty_cache_fails_fast() {
     let tmp = tempfile::tempdir().unwrap();
     let (cache, out) = (tmp.path().join("cache"), tmp.path().join("out"));
