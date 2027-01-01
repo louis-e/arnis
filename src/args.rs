@@ -34,8 +34,8 @@ pub struct Args {
     #[arg(long = "polygon-file", value_name = "FILE", conflicts_with = "bbox")]
     pub polygon_file: Option<PathBuf>,
 
-    /// Save --bbox or the combined polygons as GeoJSON for --polygon-file and exit
-    /// without downloading data or generating a world.
+    /// Save --bbox or the combined polygons to a new GeoJSON file for --polygon-file.
+    /// Existing files are never overwritten. Exits without downloading data or generating a world.
     #[arg(long, value_name = "FILE")]
     pub export_selection: Option<PathBuf>,
 
@@ -1841,34 +1841,51 @@ pub fn resolve_shapes(args: &mut Args) -> Result<(), String> {
 }
 
 pub fn export_selection(args: &Args, path: &std::path::Path) -> Result<(), String> {
-    let geometry = if let Some(shapes) = &args.shapes {
-        let coordinates: Vec<Vec<Vec<_>>> = shapes
-            .polygons()
-            .iter()
-            .map(|rings| {
-                rings
-                    .iter()
-                    .map(|ring| {
-                        ring.iter()
-                            .chain(ring.first())
-                            .map(|p| [p.lng(), p.lat()])
-                            .collect()
-                    })
-                    .collect()
-            })
-            .collect();
-        serde_json::json!({"type": "MultiPolygon", "coordinates": coordinates})
+    use crate::coordinate_system::geographic::LLShapes;
+    use std::io::{self, Write};
+
+    // Validate rectangles by the same rules as --polygon-file. Some bboxes
+    // (notably those wider than 180 degrees) cannot be imported as a polygon.
+    let rectangle;
+    let shapes = if let Some(shapes) = &args.shapes {
+        shapes
     } else if let Some(bbox) = args.bbox {
         let (lo, hi) = (bbox.min(), bbox.max());
-        serde_json::json!({"type": "Polygon", "coordinates": [[
-            [lo.lng(), lo.lat()], [hi.lng(), lo.lat()], [hi.lng(), hi.lat()],
-            [lo.lng(), hi.lat()], [lo.lng(), lo.lat()]
-        ]]})
+        rectangle = LLShapes::new(vec![vec![vec![
+            (lo.lat(), lo.lng()),
+            (lo.lat(), hi.lng()),
+            (hi.lat(), hi.lng()),
+            (hi.lat(), lo.lng()),
+        ]]])
+        .map_err(|e| format!("--export-selection cannot save this --bbox: {e}"))?;
+        &rectangle
     } else {
         return Err("--export-selection needs --bbox, --polygon or --polygon-file.".into());
     };
-    std::fs::write(path, geometry.to_string())
-        .map_err(|e| format!("--export-selection {}: {e}", path.display()))
+
+    // Publish only the completed file. A separate existence check would race
+    // another export and could overwrite a user's original GeoJSON.
+    let save = || -> io::Result<()> {
+        let dir = path.parent().unwrap_or_else(|| std::path::Path::new("."));
+        let mut file = tempfile::NamedTempFile::new_in(dir)?;
+        {
+            let mut writer = io::BufWriter::new(&mut file);
+            shapes.write_geojson(&mut writer)?;
+            writer.flush()?;
+        }
+        file.persist_noclobber(path)?;
+        Ok(())
+    };
+    save().map_err(|e| {
+        if e.kind() == io::ErrorKind::AlreadyExists {
+            format!(
+                "--export-selection {} already exists. Choose a new filename.",
+                path.display()
+            )
+        } else {
+            format!("--export-selection {}: {e}", path.display())
+        }
+    })
 }
 
 pub fn validate_args(args: &Args) -> Result<(), String> {

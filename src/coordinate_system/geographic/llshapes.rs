@@ -18,7 +18,13 @@ impl LLShapes {
         if polygons.is_empty() {
             return Err("No shape was given.".to_string());
         }
-        let points: usize = polygons.iter().flatten().map(Vec::len).sum();
+        // GeoJSON closes each ring by repeating the first point. An open outline
+        // at the limit must still fit when read back from --export-selection.
+        let points: usize = polygons
+            .iter()
+            .flatten()
+            .map(|r| r.len() - usize::from(r.len() > 1 && r.first() == r.last()))
+            .sum();
         if points > MAX_SHAPE_POINTS {
             return Err(format!(
                 "The shapes have {points} points; at most {MAX_SHAPE_POINTS} are supported."
@@ -80,6 +86,33 @@ impl LLShapes {
 
     pub fn polygons(&self) -> &[Vec<Vec<LLPoint>>] {
         &self.polygons
+    }
+
+    /// GeoJSON uses longitude first and requires closed rings.
+    pub fn write_geojson(&self, out: impl std::io::Write) -> serde_json::Result<()> {
+        type Rings = Vec<Vec<[f64; 2]>>;
+        #[derive(serde::Serialize)]
+        #[serde(tag = "type", content = "coordinates")]
+        enum Geometry {
+            Polygon(Rings),
+            MultiPolygon(Vec<Rings>),
+        }
+        fn close_rings(rings: &[Vec<LLPoint>]) -> Rings {
+            rings
+                .iter()
+                .map(|ring| {
+                    ring.iter()
+                        .chain(ring.first())
+                        .map(|p| [p.lng(), p.lat()])
+                        .collect()
+                })
+                .collect()
+        }
+        let geometry = match self.polygons.as_slice() {
+            [single] => Geometry::Polygon(close_rings(single)),
+            many => Geometry::MultiPolygon(many.iter().map(|p| close_rings(p)).collect()),
+        };
+        serde_json::to_writer(out, &geometry)
     }
 
     /// The rectangle around every shape: what is downloaded and processed.
@@ -275,6 +308,20 @@ mod tests {
         let b = s.bbox();
         assert_eq!((b.min().lat(), b.min().lng()), (52.5, 13.3));
         assert!((b.max().lat() - 52.62).abs() < 1e-12 && (b.max().lng() - 13.52).abs() < 1e-12);
+    }
+
+    #[test]
+    fn closing_a_ring_does_not_consume_another_point() {
+        let mut ring: Vec<_> = (0..MAX_SHAPE_POINTS - 1)
+            .map(|i| (0.0, i as f64 / MAX_SHAPE_POINTS as f64))
+            .collect();
+        ring.push((1.0, 0.0));
+        ring.push(ring[0]);
+        assert!(LLShapes::new(vec![vec![ring.clone()]]).is_ok());
+        ring.insert(1, (0.0, 0.000001));
+        assert!(LLShapes::new(vec![vec![ring]])
+            .unwrap_err()
+            .contains("at most"));
     }
 
     #[test]
