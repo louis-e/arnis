@@ -4,11 +4,10 @@ use crate::block_definitions::Block;
 use crate::coordinate_system::cartesian::{XZBBox, XZPoint};
 use crate::world_editor::{BlockStorage, RegionToModify, SectionToModify};
 use fnv::FnvHashMap;
-use image::codecs::png::{CompressionType, FilterType, PngEncoder};
 use image::{Rgb, Rgba, RgbaImage};
 use once_cell::sync::Lazy;
 use std::cmp::Reverse;
-use std::io::BufWriter;
+use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
@@ -131,7 +130,7 @@ pub struct PreviewAccumulator {
     frame: Mutex<Option<Frame>>,
     image: OnceLock<RgbaImage>,
     /// Highest sampled Y per output pixel (see HEIGHT_ZERO), for the relief.
-    heights: Mutex<Vec<u16>>,
+    heights: Option<Mutex<Vec<u16>>>,
     /// A drawn outline: columns outside it stay unsampled, so the rectangle around it stays clear.
     outline: Option<XZBBox>,
 }
@@ -141,8 +140,16 @@ impl PreviewAccumulator {
         Self::new_capped(xzbbox, MAX_OUTPUT_SIDE)
     }
 
-    // Smaller caps keep the frame cheap when only a low-res consumer (map item) needs it.
     pub fn new_capped(xzbbox: &XZBBox, max_side: u32) -> Self {
+        Self::with_relief(xzbbox, max_side, true)
+    }
+
+    /// Map items and local signs use the flat colors. No height buffer is needed.
+    pub(crate) fn for_maps(xzbbox: &XZBBox, max_side: u32) -> Self {
+        Self::with_relief(xzbbox, max_side, false)
+    }
+
+    fn with_relief(xzbbox: &XZBBox, max_side: u32, relief: bool) -> Self {
         let width = (xzbbox.max_x() - xzbbox.min_x() + 1) as u32;
         let height = (xzbbox.max_z() - xzbbox.min_z() + 1) as u32;
         let step = width.max(height).div_ceil(max_side.max(1)).max(1);
@@ -167,7 +174,7 @@ impl PreviewAccumulator {
             shade_half_band: shade_band as f32 / 2.0,
             frame: Mutex::new(Some(Frame::new(out_w, out_h, step))),
             image: OnceLock::new(),
-            heights: Mutex::new(vec![0; out_w as usize * out_h as usize]),
+            heights: relief.then(|| Mutex::new(vec![0; out_w as usize * out_h as usize])),
             outline: xzbbox.outline().is_some().then(|| xzbbox.clone()),
         }
     }
@@ -189,7 +196,7 @@ impl PreviewAccumulator {
         let pw = ((x1 - self.min_x) as u32 / self.step - px0 + 1) as usize;
         let ph = ((z1 - self.min_z) as u32 / self.step - pz0 + 1) as usize;
         let mut local = Frame::new(pw as u32, ph as u32, self.step);
-        let mut tops = vec![0u16; pw * ph];
+        let mut tops = self.heights.as_ref().map(|_| vec![0u16; pw * ph]);
 
         for ((chunk_x, chunk_z), chunk) in region.chunks.iter() {
             let cbx = base_x + chunk_x * 16;
@@ -233,14 +240,16 @@ impl PreviewAccumulator {
                         let pz = (wz - self.min_z) as u32 / self.step;
                         let i = (pz - pz0) as usize * pw + (px - px0) as usize;
                         local.sample(i, c);
-                        tops[i] = tops[i].max((y + HEIGHT_ZERO).clamp(0, 65535) as u16);
+                        if let Some(tops) = &mut tops {
+                            tops[i] = tops[i].max((y + HEIGHT_ZERO).clamp(0, 65535) as u16);
+                        }
                     }
                 }
             }
         }
 
-        {
-            let mut heights = self.heights.lock().unwrap();
+        if let (Some(heights), Some(tops)) = (&self.heights, tops) {
+            let mut heights = heights.lock().unwrap();
             for (row, src) in tops.chunks_exact(pw).enumerate() {
                 let start = (pz0 as usize + row) * self.out_w as usize + px0 as usize;
                 for (dst, src) in heights[start..start + pw].iter_mut().zip(src) {
@@ -295,90 +304,107 @@ impl PreviewAccumulator {
         })
     }
 
-    /// The preview picture with light relief from the north-west, so that roofs of houses that
-    /// stand wall to wall keep their edges. The in-game map item uses `render_image` and stays flat.
-    fn relief_image(&self) -> RgbaImage {
-        let flat = self.render_image();
-        let mut img = flat.clone();
-        let heights = self.heights.lock().unwrap();
-        let w = self.out_w as usize;
-        for (i, px) in img.pixels_mut().enumerate() {
-            let (x, z) = (i % w, i / w);
-            if px.0[3] == 0
-                || x == 0
-                || z == 0
-                || flat.get_pixel(x as u32 - 1, z as u32 - 1)[3] == 0
-            {
-                continue;
-            }
-            let rise = (f32::from(heights[i]) - f32::from(heights[i - w - 1])) / self.step as f32;
-            let light = 1.0 + (rise * 0.08).clamp(-0.28, 0.18);
-            for c in &mut px.0[..3] {
-                *c = (f32::from(*c) * light).min(255.0) as u8;
-            }
+    /// Shade only the exported pixels, leaving the shared image flat for in-game maps.
+    /// The north-west neighbour is always sampled in the generated world's coordinates.
+    fn shaded(&self, image: &RgbaImage, heights: Option<&[u16]>, x: u32, z: u32) -> Rgba<u8> {
+        let mut px = *image.get_pixel(x, z);
+        let Some(heights) = heights else { return px };
+        if px[3] == 0 || x == 0 || z == 0 || image.get_pixel(x - 1, z - 1)[3] == 0 {
+            return px;
         }
-        img
+        let w = self.out_w as usize;
+        let i = z as usize * w + x as usize;
+        let previous = heights[i - w - 1];
+        if heights[i] == previous {
+            return px;
+        }
+        let rise = (f32::from(heights[i]) - f32::from(previous)) / self.step as f32;
+        let light = 1.0 + (rise * 0.08).clamp(-0.28, 0.18);
+        for c in &mut px.0[..3] {
+            *c = (f32::from(*c) * light).min(255.0) as u8;
+        }
+        px
     }
 
     /// Averages the samples and writes the PNG; unsampled pixels stay transparent.
     pub fn finalize(&self, output_path: &Path) -> Result<PathBuf, String> {
-        let img = self.relief_image();
-        // Free the heights; the preview is only written once.
-        drop(std::mem::take(&mut *self.heights.lock().unwrap()));
-        write_png(&img, output_path)
+        self.write_png(output_path, None)
     }
 
-    /// The preview of a world turned by `angle` laid back onto its unturned area `pre`, so it
-    /// sits on the map: each pixel takes the colour at its turned place.
+    /// Lay a rotated world's preview back onto its unturned area.
     pub fn finalize_turned(
         &self,
         output_path: &Path,
         angle: f64,
         pre: &XZBBox,
     ) -> Result<PathBuf, String> {
-        let img = self.unturned_image(angle, pre);
-        write_png(&img, output_path)
+        self.write_png(output_path, Some((angle, pre)))
     }
 
-    fn unturned_image(&self, angle: f64, pre: &XZBBox) -> RgbaImage {
-        let turned = self.relief_image();
+    /// Write one scanline at a time. Neither shading nor unturning needs another
+    /// full image. Keeping the samples intact also allows retrying a failed write.
+    fn write_png(&self, path: &Path, turn: Option<(f64, &XZBBox)>) -> Result<PathBuf, String> {
+        let file =
+            std::fs::File::create(path).map_err(|e| format!("Failed to create map image: {e}"))?;
         let step = self.step as i32;
-        let w = ((pre.max_x() - pre.min_x()) / step + 1) as u32;
-        let h = ((pre.max_z() - pre.min_z()) / step + 1) as u32;
-        let mut img = RgbaImage::from_pixel(w, h, Rgba([255, 255, 255, 0]));
-        for v in 0..h {
-            for u in 0..w {
-                let x = pre.min_x() + u as i32 * step + step / 2;
-                let z = pre.min_z() + v as i32 * step + step / 2;
-                if !pre.contains(&XZPoint::new(x, z)) {
-                    continue;
-                }
-                let (rx, rz) = crate::map_transformation::rotate::rotate_xz_point(x, z, angle, pre);
-                let (px, pz) = ((rx - self.min_x) / step, (rz - self.min_z) / step);
-                if rx >= self.min_x
-                    && rz >= self.min_z
-                    && (px as u32) < self.out_w
-                    && (pz as u32) < self.out_h
-                {
-                    img.put_pixel(u, v, *turned.get_pixel(px as u32, pz as u32));
-                }
+        let (w, h) = match turn {
+            None => (self.out_w, self.out_h),
+            Some((_, pre)) => (
+                ((pre.max_x() - pre.min_x()) / step + 1) as u32,
+                ((pre.max_z() - pre.min_z()) / step + 1) as u32,
+            ),
+        };
+        let flat = self.render_image();
+        let heights = self.heights.as_ref().map(|h| h.lock().unwrap());
+        let heights = heights.as_deref().map(Vec::as_slice);
+        let pixel = |u: u32, v: u32| {
+            let Some((angle, pre)) = turn else {
+                return self.shaded(flat, heights, u, v);
+            };
+            let x = pre.min_x() + u as i32 * step + step / 2;
+            let z = pre.min_z() + v as i32 * step + step / 2;
+            if !pre.contains(&XZPoint::new(x, z)) {
+                return CLEAR;
             }
-        }
-        img
+            let (rx, rz) = crate::map_transformation::rotate::rotate_xz_point(x, z, angle, pre);
+            if rx < self.min_x || rz < self.min_z || rx > self.max_x || rz > self.max_z {
+                return CLEAR;
+            }
+            self.shaded(
+                flat,
+                heights,
+                ((rx - self.min_x) / step) as u32,
+                ((rz - self.min_z) / step) as u32,
+            )
+        };
+        encode_rows(file, w, h, pixel).map_err(|e| format!("Failed to save map image: {e}"))?;
+        Ok(path.to_path_buf())
     }
 }
 
-fn write_png(img: &RgbaImage, output_path: &Path) -> Result<PathBuf, String> {
-    let file = std::fs::File::create(output_path)
-        .map_err(|e| format!("Failed to create map image: {e}"))?;
-    let encoder = PngEncoder::new_with_quality(
-        BufWriter::new(file),
-        CompressionType::Default,
-        FilterType::Adaptive,
-    );
-    img.write_with_encoder(encoder)
-        .map_err(|e| format!("Failed to save map image: {e}"))?;
-    Ok(output_path.to_path_buf())
+fn encode_rows(
+    file: impl Write,
+    width: u32,
+    height: u32,
+    pixel: impl Fn(u32, u32) -> Rgba<u8>,
+) -> Result<(), png::EncodingError> {
+    let mut encoder = png::Encoder::new(BufWriter::new(file), width, height);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    // Adjacent rows of a top-down block map usually repeat. Delta-code against
+    // the row above without trying every PNG filter for each scanline.
+    encoder.set_filter(png::Filter::Up);
+    let mut writer = encoder.write_header()?;
+    let mut stream = writer.stream_writer()?;
+    let mut row = vec![[0; 4]; width as usize];
+    for v in 0..height {
+        for (u, bytes) in row.iter_mut().enumerate() {
+            *bytes = pixel(u as u32, v).0;
+        }
+        stream.write_all(row.as_flattened())?;
+    }
+    stream.finish()?;
+    writer.finish()
 }
 
 /// Added to a world Y to keep it positive in the frame.
@@ -1250,7 +1276,10 @@ mod tests {
             .as_mut()
             .unwrap()
             .sample(i as usize, Rgb([200, 10, 10]));
-        let img = acc.unturned_image(angle, &pre);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("turned.png");
+        acc.finalize_turned(&path, angle, &pre).unwrap();
+        let img = image::open(path).unwrap().to_rgba8();
         assert_eq!((img.width(), img.height()), (100, 60));
         assert_eq!(img.get_pixel(70, 20).0, [200, 10, 10, 255]);
         assert_eq!(img.get_pixel(10, 50).0[3], 0);
@@ -1319,6 +1348,56 @@ mod tests {
         // Lit from the north-west: brighter going up, darker going down, level as it was.
         assert!(light(4) > light(5), "west edge {} {}", light(4), light(5));
         assert!(light(8) < light(9), "east edge {} {}", light(8), light(9));
+    }
+
+    #[test]
+    fn png_retries_preserve_relief_and_flat_map_pixels() {
+        let bounds = XZBBox::rect_from_min_max(0, 0, 15, 15).unwrap();
+        let a = PreviewAccumulator::new(&bounds);
+        let flat = PreviewAccumulator::for_maps(&bounds, 512);
+        assert!(flat.heights.is_none());
+        let mut region = RegionToModify::default();
+        let chunk = region.get_or_create_chunk(0, 0);
+        chunk.set_block(1, 1, 1, STONE);
+        chunk.set_block(2, 5, 2, STONE);
+        for acc in [&a, &flat] {
+            acc.ingest_region(0, 0, &region);
+        }
+        let dir = tempfile::tempdir().unwrap();
+        assert!(a.finalize(dir.path()).is_err());
+        let path = dir.path().join("retry.png");
+        a.finalize(&path).unwrap();
+        let first = image::open(&path).unwrap().to_rgba8();
+        assert!(first.get_pixel(2, 2)[0] > flat.render_image().get_pixel(2, 2)[0]);
+        assert_eq!(*first.get_pixel(1, 1), *flat.render_image().get_pixel(1, 1));
+        assert_eq!(*first.get_pixel(0, 0), CLEAR);
+        a.finalize(&path).unwrap();
+        assert_eq!(first, image::open(&path).unwrap().to_rgba8());
+        assert_eq!(a.render_image(), flat.render_image());
+    }
+
+    #[test]
+    fn relief_across_a_downsampled_region_seam_is_order_independent() {
+        // Pixel (0,0) straddles the region boundary at x=0. Its higher
+        // sample is level with (1,1), so that neighbour should stay flat.
+        let bounds = XZBBox::rect_from_min_max(-1, 0, 2, 3).unwrap();
+        let mut west = RegionToModify::default();
+        west.get_or_create_chunk(31, 0).set_block(15, 9, 0, STONE);
+        let mut east = RegionToModify::default();
+        east.get_or_create_chunk(0, 0).set_block(0, 1, 0, STONE);
+        east.get_or_create_chunk(0, 0).set_block(1, 9, 2, STONE);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("seam.png");
+        for regions in [[(-1, &west), (0, &east)], [(0, &east), (-1, &west)]] {
+            let a = PreviewAccumulator::new_capped(&bounds, 2);
+            for (x, r) in regions {
+                a.ingest_region(x, 0, r);
+            }
+            a.finalize(&path).unwrap();
+            let rendered = image::open(&path).unwrap().to_rgba8();
+            assert_eq!(rendered.get_pixel(1, 1), a.render_image().get_pixel(1, 1));
+            assert_ne!(rendered.get_pixel(1, 1)[3], 0);
+        }
     }
 
     #[test]

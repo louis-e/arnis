@@ -1573,11 +1573,9 @@ pub fn generate_world_with_options(
             PreviewAccumulator::new_capped(&own_rect, side)
         } else if wants_png {
             PreviewAccumulator::new(&own_rect)
-        } else if wants_local_maps {
-            // "You are here" boards crop this, so give them a little more resolution.
-            PreviewAccumulator::new_capped(&own_rect, 1024)
         } else {
-            PreviewAccumulator::new_capped(&own_rect, 512)
+            // "You are here" boards crop this, so give them a little more resolution.
+            PreviewAccumulator::for_maps(&own_rect, if wants_local_maps { 1024 } else { 512 })
         })
     });
     if let Some(p) = &preview {
