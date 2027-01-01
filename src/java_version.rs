@@ -137,8 +137,7 @@ pub fn block_before_1_20_3(name: &str) -> Option<&'static str> {
 
 /// The oldest version that has this block of 1.21.4 under its name and with its states.
 pub fn block_since(name: &str) -> JavaVersion {
-    // An item frame has a block's model file and is none.
-    const SINCE_1_21_4: [&str; 5] = ["pale_", "resin_", "eyeblossom", "creaking_", "item_frame"];
+    const SINCE_1_21_4: [&str; 4] = ["pale_", "resin_", "eyeblossom", "creaking_"];
     // A barrier could not hold water before.
     const SINCE_1_21_1: [&str; 13] = [
         "tuff_",
@@ -721,7 +720,7 @@ mod tests {
             }
             count[since as usize] += 1;
         }
-        assert_eq!(count, [1001, 59, 37]);
+        assert_eq!(count, [1001, 59, 35]);
     }
 
     /// Check a local delivery before publishing it: every block an older game would get of its

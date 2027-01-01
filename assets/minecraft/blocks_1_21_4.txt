@@ -388,7 +388,6 @@ furnace
 gilded_blackstone
 glass
 glass_pane
-glow_item_frame
 glow_lichen
 glowstone
 gold_block
@@ -452,7 +451,6 @@ iron_block
 iron_door
 iron_ore
 iron_trapdoor
-item_frame
 jack_o_lantern
 jigsaw
 jukebox
