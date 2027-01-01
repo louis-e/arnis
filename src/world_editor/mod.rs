@@ -3068,10 +3068,20 @@ impl<'a> WorldEditor<'a> {
 
     /// Stored properties of the block at an absolute position, if any.
     pub fn block_properties_absolute(&self, x: i32, absolute_y: i32, z: i32) -> Option<Value> {
-        self.world
-            .get_properties(x, absolute_y, z)
+        self.shared_block_properties_absolute(x, absolute_y, z)
             .map(|p| p.as_ref().clone())
     }
+
+    /// Read a stored state without copying its property map.
+    pub(crate) fn shared_block_properties_absolute(
+        &self,
+        x: i32,
+        absolute_y: i32,
+        z: i32,
+    ) -> Option<Arc<Value>> {
+        self.world.get_properties(x, absolute_y, z)
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn place_wall_banner(
         &mut self,
