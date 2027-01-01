@@ -659,125 +659,256 @@ pub fn fetch_overture_buildings(
     }
 }
 
-/// Remove Overture buildings that spatially overlap existing OSM buildings.
-///
-/// For each Overture building, checks if its centroid falls within the bounding
-/// box of any existing OSM building. This catches remaining duplicates that
-/// slipped through the source-based filtering (e.g., buildings mapped differently
-/// in OSM vs ML sources).
+/// Keep neighbours in the recesses and courtyards of mapped buildings. A centre
+/// inside both footprints indicates a duplicate. Compare area too, since an L's
+/// centre can lie outside its own walls.
 pub fn deduplicate_against_osm(
     overture_elements: Vec<ProcessedElement>,
     osm_elements: &[ProcessedElement],
 ) -> Vec<ProcessedElement> {
-    // Collect bounding boxes of all OSM buildings
-    let osm_building_bboxes: Vec<(i32, i32, i32, i32)> = osm_elements
-        .iter()
-        .filter_map(|el| {
-            if let ProcessedElement::Way(way) = el {
-                if (way.tags.contains_key("building") || way.tags.contains_key("building:part"))
-                    && way.nodes.len() >= 3
-                {
-                    let min_x = way.nodes.iter().map(|n| n.x).min().unwrap();
-                    let max_x = way.nodes.iter().map(|n| n.x).max().unwrap();
-                    let min_z = way.nodes.iter().map(|n| n.z).min().unwrap();
-                    let max_z = way.nodes.iter().map(|n| n.z).max().unwrap();
-                    return Some((min_x, min_z, max_x, max_z));
-                }
-            }
-            None
-        })
-        .collect();
-
-    // Buildings mapped as gone, by their ring: such a tag may sit on a large plot.
-    type Boxed = (((i32, i32), (i32, i32)), Vec<(f64, f64)>);
-    let gone: Vec<Boxed> = osm_elements
-        .iter()
-        .filter(|el| el.tags().contains_key(crate::osm_parser::BUILDING_GONE_TAG))
-        .flat_map(|el| match el {
-            ProcessedElement::Way(way) => vec![way.nodes.as_slice()],
-            ProcessedElement::Relation(rel) => rel
-                .members
+    if overture_elements.is_empty() {
+        return overture_elements;
+    }
+    let mut outlines = Vec::new();
+    for el in osm_elements {
+        let tags = el.tags();
+        let gone = tags.contains_key(crate::osm_parser::BUILDING_GONE_TAG);
+        if !gone
+            && !["building", "building:part"]
                 .iter()
-                .filter(|m| m.role == ProcessedMemberRole::Outer)
-                .map(|m| m.way.nodes.as_slice())
-                .collect(),
-            ProcessedElement::Node(_) => Vec::new(),
-        })
-        .filter(|ring| ring.len() >= 3)
-        .map(|ring| {
-            let (mut lo, mut hi) = ((i32::MAX, i32::MAX), (i32::MIN, i32::MIN));
-            for n in ring {
-                lo = (lo.0.min(n.x), lo.1.min(n.z));
-                hi = (hi.0.max(n.x), hi.1.max(n.z));
-            }
-            let points = ring.iter().map(|n| (n.z as f64, n.x as f64)).collect();
-            ((lo, hi), points)
-        })
-        .collect();
-
-    if osm_building_bboxes.is_empty() && gone.is_empty() {
+                .any(|key| tags.get(*key).is_some_and(|v| v != "no"))
+        {
+            continue;
+        }
+        match el {
+            ProcessedElement::Way(way) => outlines.extend(Outline::new(&way.nodes, gone)),
+            ProcessedElement::Relation(rel) => relation_outlines(rel, gone, &mut outlines),
+            ProcessedElement::Node(_) => {}
+        }
+    }
+    if outlines.is_empty() {
         return overture_elements;
     }
 
-    // Build a simple spatial grid for fast overlap checks.
-    // Grid cell size of 64 blocks keeps the grid manageable while providing
-    // good spatial filtering.
-    const CELL_SIZE: i32 = 64;
-
-    let grid_min_x = osm_building_bboxes.iter().map(|b| b.0).min().unwrap_or(0);
-    let grid_min_z = osm_building_bboxes.iter().map(|b| b.1).min().unwrap_or(0);
-
-    let mut grid: HashMap<(i32, i32), Vec<usize>> = HashMap::new();
-    for (idx, &(min_x, min_z, max_x, max_z)) in osm_building_bboxes.iter().enumerate() {
-        let cell_x_start = (min_x - grid_min_x) / CELL_SIZE;
-        let cell_z_start = (min_z - grid_min_z) / CELL_SIZE;
-        let cell_x_end = (max_x - grid_min_x) / CELL_SIZE;
-        let cell_z_end = (max_z - grid_min_z) / CELL_SIZE;
-
-        for cx in cell_x_start..=cell_x_end {
-            for cz in cell_z_start..=cell_z_end {
-                grid.entry((cx, cz)).or_default().push(idx);
+    // Keep the 64-block grid, but don't index a very large or malformed
+    // polygon once for every cell in its bounding box.
+    let mut grid: fnv::FnvHashMap<_, Vec<usize>> = fnv::FnvHashMap::default();
+    let mut large = Vec::new();
+    for (i, outline) in outlines.iter().enumerate() {
+        if let Some(cells) = outline.cells() {
+            for cell in cells {
+                grid.entry(cell).or_default().push(i);
             }
+        } else {
+            large.push(i);
         }
     }
-
+    let mut candidates = Vec::new();
+    let mut nearby = Vec::new();
     overture_elements
         .into_iter()
         .filter(|el| {
-            if let ProcessedElement::Way(way) = el {
-                if way.nodes.is_empty() {
-                    return false;
-                }
-                // Compute centroid
-                let cx = way.nodes.iter().map(|n| n.x as i64).sum::<i64>() / way.nodes.len() as i64;
-                let cz = way.nodes.iter().map(|n| n.z as i64).sum::<i64>() / way.nodes.len() as i64;
-                let cx = cx as i32;
-                let cz = cz as i32;
-                let inside = |((lo, hi), ring): &Boxed| {
-                    (lo.0..=hi.0).contains(&cx)
-                        && (lo.1..=hi.1).contains(&cz)
-                        && point_in_ring(cz as f64, cx as f64, ring)
-                };
-                if gone.iter().any(inside) {
-                    return false;
-                }
-
-                // Look up grid cell
-                let cell_key = ((cx - grid_min_x) / CELL_SIZE, (cz - grid_min_z) / CELL_SIZE);
-                if let Some(candidates) = grid.get(&cell_key) {
-                    for &idx in candidates {
-                        let (min_x, min_z, max_x, max_z) = osm_building_bboxes[idx];
-                        if cx >= min_x && cx <= max_x && cz >= min_z && cz <= max_z {
-                            return false; // Overlaps with existing OSM building
-                        }
+            let ProcessedElement::Way(way) = el else {
+                return true;
+            };
+            let Some(own) = Outline::new(&way.nodes, false) else {
+                return !way.nodes.is_empty();
+            };
+            candidates.clear();
+            if let Some(cells) = own.cells() {
+                for cell in cells {
+                    if let Some(indices) = grid.get(&cell) {
+                        candidates.extend_from_slice(indices);
                     }
                 }
-                true
+                candidates.extend_from_slice(&large);
             } else {
-                true
+                candidates.extend(0..outlines.len());
             }
+            nearby.clear();
+            let mut centre = None;
+            for &i in &candidates {
+                let other = &outlines[i];
+                // Merely sharing a wall does not count. A multi-cell overlap
+                // should only enter the polygon union once.
+                if own.box_overlap(other) == 0.0 {
+                    continue;
+                }
+                let point = centre.get_or_insert_with(|| own.centre());
+                if point.as_ref().is_some_and(|p| other.contains(p)) {
+                    return false;
+                }
+                // A demolition tag can cover a whole plot. Do not reject a
+                // neighbour for partial overlap alone. If the centroid lies
+                // outside a concave footprint, check for full containment.
+                if !other.gone {
+                    nearby.push(i);
+                } else if point.is_none() {
+                    use geo::Contains;
+                    if other.shape.contains(&own.shape) {
+                        return false;
+                    }
+                }
+            }
+            if nearby.len() > 1 {
+                nearby.sort_unstable();
+                nearby.dedup();
+            }
+            !own.covered_by(&nearby, &outlines)
         })
         .collect()
+}
+
+const DUPLICATE_PERCENT: f64 = 30.0;
+
+struct Outline {
+    bounds: geo::Rect,
+    rectangular: bool,
+    shape: geo::Polygon,
+    gone: bool,
+}
+
+fn closed(nodes: &[ProcessedNode]) -> bool {
+    nodes.len() >= 4
+        && (nodes[0].x, nodes[0].z) == (nodes[nodes.len() - 1].x, nodes[nodes.len() - 1].z)
+}
+
+impl Outline {
+    fn new(nodes: &[ProcessedNode], gone: bool) -> Option<Self> {
+        use geo::{Area, BoundingRect};
+        // Polygon::new would silently join the two ends of an incomplete way.
+        if !closed(nodes) {
+            return None;
+        }
+        let ring = nodes
+            .iter()
+            .map(|n| (f64::from(n.x), f64::from(n.z)))
+            .collect();
+        let shape = geo::Polygon::new(ring, vec![]);
+        let area = shape.unsigned_area();
+        if area == 0.0 {
+            return None;
+        }
+        let rect = shape.bounding_rect()?;
+        let rectangular = area == rect.unsigned_area();
+        Some(Self {
+            bounds: rect,
+            rectangular,
+            shape,
+            gone,
+        })
+    }
+
+    fn cells(&self) -> Option<impl Iterator<Item = (i32, i32)>> {
+        let lo = self.bounds.min();
+        let hi = self.bounds.max();
+        // Half-open ranges avoid neighbours that only touch at a cell edge.
+        let range = |a: f64, b: f64| (a as i32).div_euclid(64)..=((b as i32) - 1).div_euclid(64);
+        let xs = range(lo.x, hi.x);
+        let zs = range(lo.y, hi.y);
+        if (i64::from(*xs.end()) - i64::from(*xs.start()) + 1)
+            * (i64::from(*zs.end()) - i64::from(*zs.start()) + 1)
+            > 256
+        {
+            return None;
+        }
+        Some(xs.flat_map(move |x| zs.clone().map(move |z| (x, z))))
+    }
+
+    fn box_overlap(&self, other: &Self) -> f64 {
+        let (a, b) = (self.bounds, other.bounds);
+        let w = a.max().x.min(b.max().x) - a.min().x.max(b.min().x);
+        let h = a.max().y.min(b.max().y) - a.min().y.max(b.min().y);
+        w.max(0.) * h.max(0.)
+    }
+
+    fn contains(&self, p: &geo::Point) -> bool {
+        use geo::Contains;
+        if self.rectangular {
+            self.bounds.contains(p)
+        } else {
+            self.shape.contains(p)
+        }
+    }
+
+    fn centre(&self) -> Option<geo::Point> {
+        use geo::{Centroid, Contains};
+        if self.rectangular {
+            return Some(self.bounds.centroid());
+        }
+        self.shape.centroid().filter(|p| self.shape.contains(p))
+    }
+
+    /// Avoid sampling a bounding box: a narrow wing can fall between every
+    /// sample. Use the box overlap as a cheap upper bound before clipping.
+    fn covered_by(&self, nearby: &[usize], outlines: &[Outline]) -> bool {
+        use geo::orient::{Direction, Orient};
+        use geo::{Area, BooleanOps};
+
+        if nearby.is_empty() {
+            return false;
+        }
+        let area = self.shape.unsigned_area();
+        let threshold = area * DUPLICATE_PERCENT / 100.;
+        let upper: f64 = nearby.iter().map(|&i| self.box_overlap(&outlines[i])).sum();
+        if upper < threshold {
+            return false;
+        }
+        let covered = if let [i] = nearby {
+            let other = &outlines[*i];
+            if self.rectangular && other.rectangular {
+                return true; // Both fill their boxes, so the bound is exact.
+            }
+            self.shape.intersection(&other.shape).unsigned_area()
+        } else {
+            // A building and its parts may overlap. Union them first with consistent winding.
+            let parts: Vec<_> = nearby
+                .iter()
+                .map(|&i| outlines[i].shape.orient(Direction::Default))
+                .collect();
+            let union = geo::algorithm::bool_ops::unary_union(&parts);
+            self.shape.intersection(&union).unsigned_area()
+        };
+        covered >= threshold
+    }
+}
+
+fn relation_outlines(
+    rel: &crate::osm_parser::ProcessedRelation,
+    gone: bool,
+    out: &mut Vec<Outline>,
+) {
+    use geo::{Area, Contains};
+    // Most members are already rings. Only copy and join the split ways.
+    let rings = |role| {
+        let mut ready = Vec::new();
+        let mut pieces = Vec::new();
+        for m in rel.members.iter().filter(|m| m.role == role) {
+            if closed(&m.way.nodes) {
+                ready.extend(Outline::new(&m.way.nodes, gone));
+            } else if m.way.nodes.len() >= 2 {
+                pieces.push(m.way.nodes.clone());
+            }
+        }
+        if pieces.len() > 1 {
+            crate::element_processing::merge_way_segments(&mut pieces);
+            ready.extend(pieces.iter().filter_map(|nodes| Outline::new(nodes, gone)));
+        }
+        ready
+    };
+    let mut outers = rings(ProcessedMemberRole::Outer);
+    for hole in rings(ProcessedMemberRole::Inner) {
+        // Ignore orphan inner rings. For nested courtyards use the smallest enclosing shell.
+        if let Some(outer) = outers
+            .iter_mut()
+            .filter(|o| o.shape.contains(hole.shape.exterior()))
+            .min_by(|a, b| a.shape.unsigned_area().total_cmp(&b.shape.unsigned_area()))
+        {
+            outer.rectangular = false;
+            outer.shape.interiors_push(hole.shape.into_inner().0);
+        }
+    }
+    out.extend(outers);
 }
 
 /// Drops the footprints Overture added that stand out on open water, once the land
@@ -3374,6 +3505,151 @@ mod tests {
             None,
         );
         assert_eq!(filtered, vec![OVERTURE_STAC_RELEASE_FALLBACK]);
+    }
+
+    #[test]
+    fn a_neighbour_in_the_corner_of_an_l_stays_and_duplicates_go() {
+        use crate::element_processing::building_test_support::rect_way;
+        // An L: 40 by 40 blocks without its north east 30 by 30.
+        let l = |id: u64| {
+            let mut way = rect_way(id, 0, 0, 40, 40, &[("building", "yes")]);
+            way.nodes = [
+                (0, 0),
+                (10, 0),
+                (10, 30),
+                (40, 30),
+                (40, 40),
+                (0, 40),
+                (0, 0),
+            ]
+            .iter()
+            .enumerate()
+            .map(|(i, &(x, z))| ProcessedNode {
+                id: id * 100 + i as u64,
+                tags: Default::default(),
+                x,
+                z,
+            })
+            .collect();
+            ProcessedElement::Way(way)
+        };
+        let house = |x0, z0, x1, z1| {
+            ProcessedElement::Way(rect_way(7, x0, z0, x1, z1, &[("building", "yes")]))
+        };
+        let osm = [l(1)];
+        let kept = |found| deduplicate_against_osm(vec![found], &osm).len();
+        assert_eq!(kept(house(20, 5, 35, 20)), 1, "the neighbour in the corner");
+        assert_eq!(kept(house(1, 5, 9, 20)), 0, "a duplicate of one wing");
+        assert_eq!(kept(l(2)), 0, "the same L, its centroid outside it");
+        // A third of it over the wing, its centroid beside it.
+        assert_eq!(kept(house(6, 5, 18, 20)), 0);
+        assert_eq!(kept(house(9, 5, 30, 20)), 1);
+    }
+
+    #[test]
+    fn narrow_wings_are_measured_even_when_the_centroid_falls_in_the_yard() {
+        use crate::element_processing::building_test_support::rect_way;
+        let l = |id| {
+            let mut w = rect_way(id, 0, 0, 100, 100, &[("building", "yes")]);
+            w.nodes = [
+                (0, 0),
+                (4, 0),
+                (4, 96),
+                (100, 96),
+                (100, 100),
+                (0, 100),
+                (0, 0),
+            ]
+            .into_iter()
+            .enumerate()
+            .map(|(i, (x, z))| ProcessedNode {
+                id: id * 100 + i as u64,
+                tags: Default::default(),
+                x,
+                z,
+            })
+            .collect();
+            ProcessedElement::Way(w)
+        };
+        let yard = ProcessedElement::Way(rect_way(3, 22, 72, 32, 80, &[("building", "yes")]));
+        assert!(deduplicate_against_osm(vec![l(1)], &[l(2)]).is_empty());
+        assert_eq!(deduplicate_against_osm(vec![l(1)], &[yard]).len(), 1);
+        let ProcessedElement::Way(mut gone) = l(4) else {
+            unreachable!()
+        };
+        gone.tags.clear();
+        gone.tags
+            .insert(crate::osm_parser::BUILDING_GONE_TAG.into(), "yes".into());
+        assert!(deduplicate_against_osm(vec![l(1)], &[ProcessedElement::Way(gone)]).is_empty());
+    }
+
+    #[test]
+    fn a_rotated_start_vertex_and_overlapping_parts_do_not_change_the_threshold() {
+        use crate::element_processing::building_test_support::rect_way;
+        let part = |id, x0, x1| {
+            ProcessedElement::Way(rect_way(id, x0, -10, x1, 11, &[("building:part", "yes")]))
+        };
+        let mut house = rect_way(1, 0, 0, 20, 10, &[("building", "yes")]);
+        for _ in 0..4 {
+            let kept = |osm: &[_]| {
+                deduplicate_against_osm(vec![ProcessedElement::Way(house.clone())], osm).len()
+            };
+            assert_eq!(kept(&[part(2, -10, 5), part(3, 0, 5)]), 1, "same 25% twice");
+            assert_eq!(kept(&[part(2, -10, 5), part(3, 19, 30)]), 0, "30% together");
+            house.nodes[..4].rotate_left(1);
+            house.nodes[4] = house.nodes[0].clone();
+        }
+    }
+
+    #[test]
+    fn only_a_closed_outer_can_hide_a_building_and_its_courtyard_stays_clear() {
+        use crate::element_processing::building_test_support::{rect_way, tag_map};
+        use crate::osm_parser::ProcessedMember;
+        let outer = rect_way(100, -40, -40, 40, 40, &[]);
+        let hole = rect_way(101, -20, -20, 20, 20, &[]);
+        let member = |way: ProcessedWay, role| ProcessedMember {
+            role,
+            way: way.into(),
+        };
+        let kept = |members| {
+            let rel = ProcessedElement::Relation(ProcessedRelation {
+                id: 103,
+                tags: tag_map(&[("building", "yes"), ("type", "multipolygon")]),
+                members,
+            });
+            let house =
+                ProcessedElement::Way(rect_way(200, -3, -12, 3, -6, &[("building", "yes")]));
+            deduplicate_against_osm(vec![house], &[rel]).len()
+        };
+        use ProcessedMemberRole::{Inner, Outer};
+        assert_eq!(
+            kept(vec![
+                member(outer.clone(), Outer),
+                member(hole.clone(), Inner)
+            ]),
+            1
+        );
+        assert_eq!(kept(vec![member(hole, Inner)]), 1);
+        let mut half = outer.clone();
+        half.nodes.truncate(3);
+        assert_eq!(kept(vec![member(half.clone(), Outer)]), 1);
+        let mut rest = outer;
+        rest.nodes.drain(..2);
+        assert_eq!(kept(vec![member(half, Outer), member(rest, Outer)]), 0);
+    }
+
+    #[test]
+    fn very_large_bounds_and_negative_cell_edges() {
+        use crate::element_processing::building_test_support::rect_way;
+        let way = |id, x0, x1| {
+            ProcessedElement::Way(rect_way(id, x0, -16, x1, 16, &[("building", "yes")]))
+        };
+        let wide = || way(1, -1_000_000, -64);
+        let adjacent = || way(2, -64, 0);
+        let inside = || way(3, -128, -64);
+        let kept = deduplicate_against_osm(vec![adjacent(), inside(), wide()], &[wide()]);
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].id(), 2);
     }
 
     #[test]
