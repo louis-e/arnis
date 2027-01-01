@@ -927,7 +927,7 @@ fn run_generation_cli(mut args: Args, asked_mob_spawning: args::MobSpawning) {
         models_3d::entries::read_list_meanwhile(effective_bbox);
     }
     let (peak_tx, peaks) = crate::elevation::PeakSource::channel();
-    let (raw_data, overture_data, mut ground) = std::thread::scope(|s| {
+    let (raw_data, overture_data, ground) = std::thread::scope(|s| {
         // Owned here, so a panic below drops it and the terrain thread stops waiting.
         let peak_tx = peak_tx;
         let overture_handle = s.spawn(|| {
@@ -1059,6 +1059,19 @@ fn run_generation_cli(mut args: Args, asked_mob_spawning: args::MobSpawning) {
         && args.one_world_run.is_none())
     .then_some(generation_path.as_path());
     exit_if_offline_misses(fresh_world);
+    let mut ground = match ground {
+        Ok(ground) => ground,
+        // The probe reads only the map.
+        Err(_) if args.mapillary_probe => ground::Ground::new_flat(args.ground_level),
+        Err(e) => {
+            eprintln!("{} {e}", "Error:".red().bold());
+            if let Some(dir) = fresh_world {
+                let _ = fs::remove_dir_all(dir);
+            }
+            progress_json::set_error_kind(progress_json::NETWORK);
+            exit_failed();
+        }
+    };
 
     // The terrain fit has settled the build height.
     let mut args = args;

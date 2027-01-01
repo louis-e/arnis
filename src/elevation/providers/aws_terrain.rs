@@ -100,6 +100,9 @@ impl ElevationProvider for AwsTerrain {
                 }
             }
         }
+        if tile_map.is_empty() {
+            return Err(format!("All {num_tiles} AWS terrain tile downloads failed").into());
+        }
 
         println!(
             "Sampling {} tiles into {}x{} grid...",
