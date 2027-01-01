@@ -7,7 +7,6 @@ use std::sync::Arc;
 use fastnbt::Value;
 
 use crate::block_definitions::*;
-use crate::java_version::JavaVersion;
 use crate::trees::schematic::rotate_xz;
 use crate::world_editor::WorldEditor;
 
@@ -694,9 +693,9 @@ fn safe_states(drawn: &Drawn, built_in: Option<Value>) -> HashMap<String, Value>
 }
 
 /// Drawing palettes are nested. Every output takes the shared table, Bedrock
-/// also takes names with tested translations, and modern Java takes every
-/// name accepted by `drawing_block`. The most restrictive block decides.
-/// An older Java target goes by its game instead (`BlockNeeds::java`).
+/// also takes names with tested translations, and Java takes every name
+/// accepted by `drawing_block`, an older game's world by a stand-in where it
+/// lacks the block. The most restrictive block decides.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum DrawingPalette {
     Shared,
@@ -704,44 +703,22 @@ pub(crate) enum DrawingPalette {
     Java,
 }
 
-/// What the blocks of a drawing ask of a world, the most any of them does.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct BlockNeeds {
-    pub palette: DrawingPalette,
-    /// The oldest Java version whose game has every one of them.
-    pub java: JavaVersion,
-}
-
-impl BlockNeeds {
-    /// The table's blocks, which every output writes.
-    pub const TABLE: Self = Self {
-        palette: DrawingPalette::Shared,
-        java: JavaVersion::V1_20_1,
-    };
-
-    fn beyond_table(name: &str) -> Self {
-        let palette = match crate::bedrock_block_map::supports_drawing_block(name) {
-            true => DrawingPalette::Bedrock,
-            false => DrawingPalette::Java,
-        };
-        let java = crate::java_version::block_since(name);
-        Self { palette, java }
-    }
-
-    fn and(self, other: Self) -> Self {
-        Self {
-            palette: self.palette.max(other.palette),
-            java: self.java.max(other.java),
+impl DrawingPalette {
+    fn extra(name: &str) -> Self {
+        if crate::bedrock_block_map::supports_drawing_block(name) {
+            Self::Bedrock
+        } else {
+            Self::Java
         }
     }
 }
 
 /// Check the advertised palette before downloading. The file is checked
 /// independently, even when its listing omits a block.
-pub(crate) fn drawing_block_listed(name: &str) -> Result<BlockNeeds, String> {
+pub(crate) fn drawing_block_listed(name: &str) -> Result<DrawingPalette, String> {
     Ok(match drawing_block(name)? {
-        Some(drawn) if drawn.table.is_none() => BlockNeeds::beyond_table(drawn.name),
-        _ => BlockNeeds::TABLE,
+        Some(drawn) if drawn.table.is_none() => DrawingPalette::extra(drawn.name),
+        _ => DrawingPalette::Shared,
     })
 }
 
@@ -1059,13 +1036,13 @@ pub fn load_palettized_in_box(gz_bytes: &[u8]) -> Result<(PalettizedSchematic, i
     })
 }
 
-/// A drawing, its height and what its blocks need.
+/// A drawing, its height and the palette needed to place it.
 pub fn load_drawing(
     gz_bytes: &[u8],
     max_unpacked: u64,
     named: bool,
     ground_y: i32,
-) -> Result<(PalettizedSchematic, i32, BlockNeeds), String> {
+) -> Result<(PalettizedSchematic, i32, DrawingPalette), String> {
     let (drawing, height, states, required) = read_drawing(gz_bytes, max_unpacked, named)?;
     nothing_falls(&drawing, &states, ground_y)?;
     Ok((drawing, height, required))
@@ -1140,11 +1117,11 @@ pub(crate) fn turn_drawings(
     Ok(turned_together(members, degrees))
 }
 
-/// The blocks of turned cells, the shared ones last, and what they need.
+/// The blocks of turned cells, the shared ones last, and their required palette.
 pub(crate) fn turned_blocks(
     cells: &super::free_turn::Cells,
     named: bool,
-) -> Result<(PalettizedSchematic, BlockNeeds), String> {
+) -> Result<(PalettizedSchematic, DrawingPalette), String> {
     let [width, height, length] = cells.size;
     if (width * height * length) as usize > MAX_DRAWN_VOLUME
         || cells.voxels.len() + cells.shared.len() > MAX_DRAWN_CELLS
@@ -1152,7 +1129,7 @@ pub(crate) fn turned_blocks(
     {
         return Err("turned with this world it is larger than a drawing may be".to_string());
     }
-    let required = std::cell::Cell::new(BlockNeeds::TABLE);
+    let required = std::cell::Cell::new(DrawingPalette::Shared);
     let name = drawn_name(named, &required);
     let mut palette = Vec::with_capacity(cells.states.len());
     for state in &cells.states {
@@ -1175,10 +1152,10 @@ pub(crate) const OTHER_SIZE: &str = "it is not of its listed size";
 /// The block of a name beyond the table; while a drawing is only judged, a stand-in.
 fn drawn_name(
     named: bool,
-    required: &std::cell::Cell<BlockNeeds>,
+    required: &std::cell::Cell<DrawingPalette>,
 ) -> impl Fn(&str) -> Option<Block> + '_ {
     move |name| {
-        required.set(required.get().and(BlockNeeds::beyond_table(name)));
+        required.set(required.get().max(DrawingPalette::extra(name)));
         if named {
             Block::drawn(name)
         } else {
@@ -1187,13 +1164,13 @@ fn drawn_name(
     }
 }
 
-/// A drawing's blocks, height, states and what the blocks need.
+/// A drawing's blocks, height, states and required palette.
 fn read_drawing(
     gz_bytes: &[u8],
     max_unpacked: u64,
     named: bool,
-) -> Result<(PalettizedSchematic, i32, Vec<String>, BlockNeeds), String> {
-    let required = std::cell::Cell::new(BlockNeeds::TABLE);
+) -> Result<(PalettizedSchematic, i32, Vec<String>, DrawingPalette), String> {
+    let required = std::cell::Cell::new(DrawingPalette::Shared);
     let name = drawn_name(named, &required);
     let states = std::cell::RefCell::new(Vec::new());
     let (drawing, height) = load_in_box(gz_bytes, max_unpacked, true, |state| {
@@ -1268,7 +1245,7 @@ fn nothing_falls(
 }
 
 /// Blocks the game lets fall where nothing holds them up.
-pub(super) fn falls(base: &str) -> bool {
+pub(crate) fn falls(base: &str) -> bool {
     let anvil = matches!(base, "anvil" | "chipped_anvil" | "damaged_anvil");
     anvil || matches!(base, "sand" | "red_sand" | "gravel") || base.ends_with("_concrete_powder")
 }
@@ -2433,7 +2410,11 @@ mod tests {
             "terracotta",
             "yellow_concrete",
         ] {
-            assert_eq!(drawing_block_listed(name), Ok(BlockNeeds::TABLE), "{name}");
+            assert_eq!(
+                drawing_block_listed(name),
+                Ok(DrawingPalette::Shared),
+                "{name}"
+            );
         }
     }
 
@@ -2458,7 +2439,7 @@ mod tests {
             .collect();
         let schem = test_schem([drawn.len() as i16, 1, 1], &cells);
         let (drawing, _, beyond) = load_drawing(&schem, 32 << 20, false, 0).unwrap();
-        assert_eq!(beyond, BlockNeeds::TABLE);
+        assert_eq!(beyond, DrawingPalette::Shared);
         let mut out = vec![String::new(); drawn.len()];
         for &(x, _, _, slot) in &drawing.voxels {
             let block = &drawing.palette[slot as usize];

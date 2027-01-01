@@ -1203,10 +1203,7 @@ pub fn generate_world_with_options(
     let one_world = args.one_world_run.as_ref();
     let extending = one_world.is_some_and(|run| run.extending);
     // Set before anything is written: palettes, entities and packs follow it.
-    let java_version = match world_format {
-        WorldFormat::JavaAnvil => args.mc_version,
-        _ => crate::java_version::JavaVersion::default(),
-    };
+    let java_version = crate::java_version::of_world(world_format, args);
     crate::java_version::set_target(java_version);
     crate::java_version::set_model_numbers(None);
     if java_version != crate::java_version::JavaVersion::default() && !extending {

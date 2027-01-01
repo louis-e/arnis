@@ -379,9 +379,8 @@ pub struct Args {
     pub world_type: WorldType,
 
     /// Java only: the oldest Minecraft version the world opens in. 1.21.1 and 1.20.1 swap in
-    /// blocks they have for newer ones and leave out the facade panels and the drawn buildings
-    /// that need a newer block; of the gameplay extras, 1.20.1 runs the traffic lights,
-    /// discoveries and the pause menu's credits
+    /// blocks they have for newer ones and leave out the facade panels; of the gameplay
+    /// extras, 1.20.1 runs the traffic lights, discoveries and the pause menu's credits
     #[arg(long = "mc-version", value_enum, value_name = "VERSION", default_value_t = JavaVersion::V1_21_4)]
     pub mc_version: JavaVersion,
 

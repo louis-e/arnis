@@ -1244,19 +1244,19 @@ fn canonical_repr(value: &Value) -> String {
 }
 
 fn make_palette_item(block: Block, stored_props: Option<&Arc<Value>>) -> PaletteItem {
-    let (namespace, name) = (
-        block.namespace(),
-        crate::java_version::block_name(block.name()),
-    );
+    let states = stored_props
+        .map(|p| (**p).clone())
+        .or_else(|| block.properties());
+    let target = crate::java_version::target();
+    let (name, properties) = crate::java_version::saved_block(block.name(), states, target);
+    let namespace = block.namespace();
     let mut full = String::with_capacity(namespace.len() + 1 + name.len());
     full.push_str(namespace);
     full.push(':');
     full.push_str(name);
     PaletteItem {
         name: full,
-        properties: stored_props
-            .map(|p| (**p).clone())
-            .or_else(|| block.properties()),
+        properties,
     }
 }
 

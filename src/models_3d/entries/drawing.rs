@@ -549,9 +549,9 @@ fn draw(
         return Err(UNFIT[1].to_string());
     }
     // What the list says of its blocks spares the download; the file is checked all the same.
+    let available = landmarks::drawing_palette(args);
     for name in &drawing.blocks {
-        let needs = crate::structures::schematic::drawing_block_listed(name)?;
-        if !landmarks::takes_blocks(args, needs) {
+        if crate::structures::schematic::drawing_block_listed(name)? > available {
             return Err(landmarks::BEYOND_TABLE.to_string());
         }
     }
@@ -686,8 +686,8 @@ fn lay_relief(
     on: &Replaced,
 ) -> Result<(), String> {
     let args = world.args;
-    // Relief files have their own palette reader. Only modern Java takes
-    // unrestricted names there.
+    // Relief files have their own palette reader. Only Java takes unrestricted
+    // names there.
     let named = landmarks::drawing_palette(args) == DrawingPalette::Java;
     // Where the job placed the entry's drawing, no piece lays its relief.
     if job.get(&format!("entry/{}", entry.id)) == Some(true) {
