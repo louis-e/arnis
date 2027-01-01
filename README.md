@@ -86,7 +86,7 @@ The Windows executable is built from this repository by the [release workflow](.
 Privacy policy: https://arnismc.com/privacypolicy.html
 
 ## :copyright: License Information
-Copyright (c) 2022-2026 Louis Erbkamm (louis-e)
+Copyright (c) 2022-2027 Louis Erbkamm (louis-e)
 
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
