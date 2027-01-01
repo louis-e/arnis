@@ -20,7 +20,8 @@ const COLOR_PALETTE_K: usize = 5;
 
 /// Final-extent caps in meters: tall structures pass; horizontally-massive ones don't.
 const MAX_XZ_EXTENT_M: f32 = 225.0;
-const MAX_Y_EXTENT_M: f32 = 600.0;
+/// Supertall towers fit: the Shanghai Tower is 632 m, the Burj Khalifa 828 m.
+const MAX_Y_EXTENT_M: f32 = 1000.0;
 const MIN_EXTENT_M: f32 = 2.0;
 
 #[derive(Clone, Debug)]
@@ -1206,6 +1207,24 @@ pub(crate) mod tests {
         assert_eq!(apply_fit([0.0, 0.0, 5.0], &fit), [0.0, 5.0, 0.0]);
         // STL +Y becomes world -Z (handedness preserved)
         assert_eq!(apply_fit([0.0, 3.0, 0.0], &fit), [0.0, 0.0, -3.0]);
+    }
+
+    #[test]
+    fn supertall_passes_and_a_model_over_the_cap_is_refused() {
+        // Two thin triangles spanning a 10 x 100 x 10 box, z up.
+        let tris: [[[f32; 3]; 3]; 2] = [
+            [[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [10.0, 10.0, 100.0]],
+            [[0.0, 0.0, 0.0], [0.0, 10.0, 100.0], [10.0, 10.0, 100.0]],
+        ];
+        let mut stl = vec![0u8; 80];
+        stl.extend_from_slice(&2u32.to_le_bytes());
+        for t in tris {
+            stl.extend_from_slice(&[0u8; 12]);
+            stl.extend(t.iter().flatten().flat_map(|c| c.to_le_bytes()));
+            stl.extend_from_slice(&[0u8; 2]);
+        }
+        assert!(convert(&stl, &placement(Some(828.0), None), 1.0).is_ok());
+        assert!(convert(&stl, &placement(Some(1200.0), None), 1.0).is_err());
     }
 
     #[test]
