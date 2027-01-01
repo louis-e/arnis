@@ -254,7 +254,6 @@ pub fn run_gui() -> Result<(), String> {
             gui_get_mapillary_attributions,
             gui_get_world_map_data,
             gui_show_in_folder,
-            gui_get_3d_model_attributions,
             gui_turn_preview,
             gui_precompute_facades,
             gui_cancel_precompute,
@@ -741,32 +740,6 @@ fn resolve_sandbox_output_dir(configured: &str, game: &str, default: fn() -> Pat
         );
     }
     default()
-}
-
-#[derive(serde::Serialize)]
-struct AttributionRow {
-    label: String,
-    artist: String,
-    license: String,
-    license_url: Option<String>,
-    source_url: String,
-}
-
-#[tauri::command]
-fn gui_get_3d_model_attributions() -> Vec<AttributionRow> {
-    crate::models_3d::wikidata::PERMISSIVE_ATTRIBUTIONS
-        .iter()
-        .map(|e| AttributionRow {
-            label: e.label.clone(),
-            artist: e
-                .artist
-                .clone()
-                .unwrap_or_else(|| "Wikimedia contributor".into()),
-            license: e.license.clone(),
-            license_url: e.license_url.clone(),
-            source_url: e.url.clone(),
-        })
-        .collect()
 }
 
 /// Validates and returns a user-provided save path.
@@ -4058,7 +4031,7 @@ fn gui_start_generation(
             };
             if args.prewarm {
                 if let Ok(raw) = fetch_result {
-                    crate::models_3d::Models3dPipeline::prewarm(raw, bbox, &args);
+                    crate::models_3d::entries::prewarm(raw, bbox, &args);
                     return prewarmed(&args, bbox);
                 }
             }

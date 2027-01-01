@@ -1474,7 +1474,7 @@ pub struct LandmarkPrescan {
 }
 
 impl LandmarkPrescan {
-    /// OSM elements a landmark replaces, also fed to the 3D-model prescan.
+    /// OSM elements a landmark replaces.
     pub fn suppressed(&self) -> &HashSet<(&'static str, u64)> {
         &self.suppressed
     }
@@ -1554,11 +1554,6 @@ pub fn builds(args: &Args, kind: &str, id: u64) -> bool {
         && LANDMARKS
             .iter()
             .any(|l| l.fits(args.rotation) && l.lists(kind, id))
-}
-
-/// Whether a bundled landmark model stands for this Wikidata QID.
-pub fn has_landmark(qid: &str) -> bool {
-    LANDMARKS.iter().any(|l| l.is_qid(qid))
 }
 
 impl Landmark {
@@ -2392,7 +2387,7 @@ impl LandmarkPrescan {
             let drawn = |(x, z)| bounds.contains(x, z) && laid.covers(run, x, z);
             for e in elements {
                 let tags = e.tags();
-                if !crate::models_3d::may_be_hidden(tags) {
+                if !crate::models_3d::is_building(tags) {
                     continue;
                 }
                 let Some(overlap) = Bbox::of(e).and_then(|b| b.intersection(*bounds)) else {
@@ -2461,10 +2456,6 @@ fn mask_round(b: Bbox, cells: impl Iterator<Item = (i32, i32)>) -> Option<Coordi
 
 /// A building's drawing as its entry lists it.
 pub(crate) struct Drawing<'a> {
-    /// The entry's id, a building's Wikidata item where it has one.
-    pub id: &'a str,
-    /// Whether a downloaded 3D model may stand for an element.
-    pub modelled: &'a dyn Fn(&ProcessedElement) -> bool,
     pub name: &'a str,
     /// Said after the line that places it.
     pub credits: &'a str,
@@ -2502,8 +2493,6 @@ pub(crate) struct ReadyDrawing {
     origin: [i32; 3],
     world: (i32, i32),
     suppressed: HashSet<(&'static str, u64)>,
-    /// Elements whose downloaded 3D model is this building too.
-    models: HashSet<(&'static str, u64)>,
     levelled: bool,
     /// Its top layers the world's ceiling cuts off.
     pub cut: i32,
@@ -2996,11 +2985,6 @@ static KEPT: std::sync::Mutex<Kept> = std::sync::Mutex::new(Kept {
 });
 
 impl ReadyDrawing {
-    /// Elements whose downloaded 3D model would stand for the same building.
-    pub(crate) fn models(self) -> HashSet<(&'static str, u64)> {
-        self.models
-    }
-
     /// The layer it stands on over `ground`, read as `base_ground_y` reads it on placing.
     pub(crate) fn base_on(&self, ground: &dyn Fn(i32, i32) -> i32, args: &Args) -> i32 {
         let laid = Laid {
@@ -3253,17 +3237,6 @@ impl LandmarkPrescan {
             .filter(|e| replaced(e) || goes(e))
             .map(|e| (e.kind(), e.id()))
             .collect();
-        // Where the element stands as mapped, so every piece of a job finds the same ones.
-        let same_building = |e: &ProcessedElement| {
-            e.tags().get("wikidata").is_some_and(|q| q.trim() == d.id)
-                || crate::models_3d::element_anchor(e).is_some_and(on_building)
-        };
-        let models = elements
-            .iter()
-            .filter(|e| (d.modelled)(e) && same_building(e))
-            .map(|e| (e.kind(), e.id()))
-            .filter(|key| !suppressed.contains(key))
-            .collect();
         let ready = ReadyDrawing {
             run,
             sha256: d.sha256.to_string(),
@@ -3275,7 +3248,6 @@ impl LandmarkPrescan {
             origin,
             world,
             suppressed,
-            models,
             levelled: d.levelled,
             cut,
             base: None,
@@ -3287,14 +3259,12 @@ impl LandmarkPrescan {
         Ok(ready)
     }
 
-    /// Places a judged drawing, kept for the process, and returns the elements whose model it stands for.
-    pub(crate) fn add_drawing(&mut self, mut ready: ReadyDrawing) -> HashSet<(&'static str, u64)> {
-        let models = std::mem::take(&mut ready.models);
+    /// Places a judged drawing, kept for the process.
+    pub(crate) fn add_drawing(&mut self, mut ready: ReadyDrawing) {
         self.suppressed
             .extend(std::mem::take(&mut ready.suppressed));
         let mut kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
         self.placements.push(kept.keep(ready));
-        models
     }
 }
 
@@ -5666,7 +5636,7 @@ mod tests {
     #[test]
     fn a_landmark_without_a_qid_matches_by_its_ids_only() {
         let row = LANDMARKS.iter().find(|l| l.qid.is_empty()).unwrap();
-        assert!(!has_landmark(""));
+        assert!(!row.is_qid(""));
         let tagged: crate::osm_parser::OsmData = serde_json::from_str(
             r#"{"elements": [
                 {"type": "node", "id": 1, "lat": 10.0, "lon": 10.0, "tags": {"wikidata": " "}}
@@ -5864,8 +5834,6 @@ mod tests {
 
     fn drawing_of<'a>(schem: &'a [u8], size: [i32; 3], turn: f64, name: &'a str) -> Drawing<'a> {
         Drawing {
-            id: name,
-            modelled: &|e| crate::models_3d::may_replace(e.tags()),
             name,
             credits: "",
             replaces: &[("way", 7)],

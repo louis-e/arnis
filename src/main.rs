@@ -1039,7 +1039,7 @@ fn run_generation_cli(mut args: Args, asked_mob_spawning: args::MobSpawning) {
     bench.reset();
 
     if args.prewarm {
-        models_3d::Models3dPipeline::prewarm(raw_data, effective_bbox, &args);
+        models_3d::entries::prewarm(raw_data, effective_bbox, &args);
         let uncached = net::uncached();
         if !uncached.is_empty() {
             eprintln!(
@@ -1431,14 +1431,10 @@ fn run_generation_cli(mut args: Args, asked_mob_spawning: args::MobSpawning) {
             }
         }
         Err(e) => {
-            // Generation stops after the 3D prescan when the cache lacks a model.
-            exit_if_offline_misses(fresh_world);
             eprintln!("{} {}", "Error:".red().bold(), e);
             exit_failed();
         }
     }
-    // A model the server lacks leaves a marker, not a miss, so this cannot drop a world for it.
-    exit_if_offline_misses(fresh_world);
     release_one_world(false);
     progress_json::done(started);
 }

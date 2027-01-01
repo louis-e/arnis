@@ -13,7 +13,7 @@ use crate::models_3d::download::{
     budget_for, fetch_listed, held, Format, Host, Listed, Miss, Rules,
 };
 use crate::models_3d::published::shown;
-use crate::osm_parser::ProcessedElement;
+use crate::osm_parser::{self, OsmData, ProcessedElement};
 use crate::structures::schematic::{DrawingPalette, MAX_DRAWN_VOLUME};
 use colored::Colorize;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -125,19 +125,6 @@ const ELSEWHERE: &str = "another piece of this world left it out";
 /// Why an entry gives way to one of the app's own landmarks.
 const BUILT_IN: &str = "a landmark built into the app stands there";
 
-/// What the entries hold of an area beside the drawings placed.
-#[derive(Default)]
-pub struct Prescan {
-    held: HashSet<ElementKey>,
-}
-
-impl Prescan {
-    /// What no later source takes: buildings built from values, and models a placed drawing stands for.
-    pub fn held(&self) -> &HashSet<ElementKey> {
-        &self.held
-    }
-}
-
 /// The entries with an element among `elements`, in the list's order, each with those elements.
 fn present<'a>(
     list: &Entries,
@@ -161,14 +148,14 @@ pub fn prescan(
     args: &Args,
     landmarks: &mut LandmarkPrescan,
     ground: &dyn Fn(i32, i32) -> i32,
-) -> Prescan {
+) {
     relief::forget();
     if !super::active(args) || elements.is_empty() {
-        return Prescan::default();
+        return;
     }
     let list = list::snapshot();
     if list.entries.is_empty() {
-        return Prescan::default();
+        return;
     }
     let dir = list::cache_root();
     let fetch = |e: &Entry, d: &list::Drawing| fetch(&dir, e, d, &run_rules(d.bytes));
@@ -196,7 +183,7 @@ pub fn prescan(
         &fetches,
         &world,
         landmarks,
-    )
+    );
 }
 
 /// What a drawing is judged against.
@@ -261,14 +248,13 @@ fn prescan_with(
     fetches: &Fetches,
     world: &World,
     landmarks: &mut LandmarkPrescan,
-) -> Prescan {
+) {
     let valued: HashSet<&str> = world
         .elements
         .iter()
         .filter_map(|e| e.tags().get(crate::building_values::ENTRY))
         .map(String::as_str)
         .collect();
-    let mut out = Prescan::default();
     let built_in = landmarks.suppressed().clone();
     let mut present = present(list, world.elements);
     // A piece may reach an entry none of whose elements reaches its build area.
@@ -279,9 +265,7 @@ fn prescan_with(
     }
     for (i, own) in present {
         let entry = &list.entries[i];
-        let mut keys: Vec<ElementKey> = own.iter().map(|e| (e.kind(), e.id())).collect();
-        keys.sort_unstable();
-        keys.dedup();
+        let keys: Vec<ElementKey> = own.iter().map(|e| (e.kind(), e.id())).collect();
         // A landmark of this run has the building.
         if keys.iter().any(|k| landmarks.suppressed().contains(k)) {
             // The first piece of a job says it for all; an earlier entry's drawing goes unsaid.
@@ -300,12 +284,6 @@ fn prescan_with(
             .job
             .is_some_and(|job| !job.near(&all, whole::ENTRY_REACH))
         {
-            out.held.extend(keys);
-            if let Some(drawing) = &entry.drawing {
-                out.held.extend(models_from_afar(
-                    list, entry, drawing, job, fetches, world, &all, landmarks,
-                ));
-            }
             continue;
         }
         // One nearby that writes none of its blocks follows the job, or judges it for itself alone.
@@ -322,10 +300,7 @@ fn prescan_with(
             .as_ref()
             .map(|d| draw(list, entry, d, job, fetches, world, &on, landmarks));
         let why = match drawn {
-            Some(Ok(models)) => {
-                out.held.extend(models);
-                continue;
-            }
+            Some(Ok(())) => continue,
             Some(Err(why)) => Some(why),
             None => None,
         };
@@ -342,7 +317,6 @@ fn prescan_with(
             if let Some(why) = why {
                 say(format!("  Left the drawing of {name} out: {}", shown(&why)));
             }
-            out.held.extend(keys);
             continue;
         }
         let not_laid = match relieved {
@@ -352,7 +326,6 @@ fn prescan_with(
             _ => String::new(),
         };
         if valued.contains(entry.id.as_str()) {
-            out.held.extend(keys);
             say(format!(
                 "  Built {} from the values of its building entry{}{}",
                 name.bright_white().bold(),
@@ -368,7 +341,6 @@ fn prescan_with(
             say(format!("  Left the drawing of {name} out: {}", shown(&why)));
         }
     }
-    out
 }
 
 /// The entry's credits as they follow a line that names it.
@@ -505,11 +477,6 @@ fn turned_by(degrees: f64) -> String {
     format!(", turned {} degrees", (degrees * 10.0).round() / 10.0)
 }
 
-/// Whether a downloaded 3D model may stand for `e`.
-fn modelled(e: &ProcessedElement) -> bool {
-    crate::models_3d::may_replace(e.tags())
-}
-
 /// Fetches `drawing` and judges it for this world, on `ground` unless another piece did; turned
 /// as one with `members`, if any.
 #[allow(clippy::too_many_arguments)]
@@ -543,8 +510,6 @@ fn judge(
     };
     let credits = format!(" from its building entry{moved}{}", credits(entry));
     let drawing = landmarks::Drawing {
-        id: &entry.id,
-        modelled: &modelled,
         name: &entry.name,
         credits: &credits,
         replaces: &entry.replaces,
@@ -563,46 +528,7 @@ fn judge(
     landmarks.judge_drawing(&drawing, world.elements, world.llbbox, args, ground)
 }
 
-/// In a piece out of the drawing's reach, whose ground it cannot read: the elements it stands for.
-#[allow(clippy::too_many_arguments)]
-fn models_from_afar(
-    list: &Entries,
-    entry: &Entry,
-    drawing: &list::Drawing,
-    job: &Decisions,
-    fetches: &Fetches,
-    world: &World,
-    all: &[&ProcessedElement],
-    landmarks: &LandmarkPrescan,
-) -> HashSet<ElementKey> {
-    let mut others = world
-        .elements
-        .iter()
-        .filter(|e| modelled(e) && !entry.replaces.contains(&(e.kind(), e.id())));
-    let decided = job.get(&format!("entry/{}", entry.id));
-    if others.next().is_none()
-        || !placed(world.args)
-        || !drawing.fits(world.args.rotation)
-        || decided == Some(false)
-    {
-        return HashSet::new();
-    }
-    let members = match quarter_turns(drawing.turn, world.args.rotation) {
-        Some(_) => Vec::new(),
-        None => group_of(list, entry, drawing, world.llbbox, world.args).unwrap_or_default(),
-    };
-    // The piece that decides it will leave it out for a file of its group that is not to be had.
-    if decided.is_none() && !members.is_empty() && files_of(&members, fetches).is_err() {
-        return HashSet::new();
-    }
-    judge(
-        entry, drawing, &members, fetches, world, all, landmarks, None,
-    )
-    .map_or_else(|_| HashSet::new(), landmarks::ReadyDrawing::models)
-}
-
 /// Fetches and judges `drawing` and, if the job agrees, adds it to `landmarks`; else why not.
-/// Returns the elements whose downloaded model it stands for.
 #[allow(clippy::too_many_arguments)]
 fn draw(
     list: &Entries,
@@ -613,7 +539,7 @@ fn draw(
     world: &World,
     on: &Replaced,
     landmarks: &mut LandmarkPrescan,
-) -> Result<HashSet<ElementKey>, String> {
+) -> Result<(), String> {
     let args = world.args;
     // Before anything is fetched: a world the drawing cannot go into asks for nothing.
     if !placed(args) {
@@ -668,20 +594,20 @@ fn draw(
             _ => {}
         }
     }
+    let mut ready = ready?;
     // Every piece of a job stands it on the layer the deciding piece read, or a seam would step.
-    ready.map(|mut ready| {
-        ready.base = base.filter(|_| world.job.is_some());
-        if ready.cut > 0 {
-            say(format!(
-                "  The ceiling at Y {} cuts {} layer{} off the top of {}",
-                crate::world_editor::world_max_y(),
-                ready.cut,
-                if ready.cut == 1 { "" } else { "s" },
-                shown(&entry.name)
-            ));
-        }
-        landmarks.add_drawing(ready)
-    })
+    ready.base = base.filter(|_| world.job.is_some());
+    if ready.cut > 0 {
+        say(format!(
+            "  The ceiling at Y {} cuts {} layer{} off the top of {}",
+            crate::world_editor::world_max_y(),
+            ready.cut,
+            if ready.cut == 1 { "" } else { "s" },
+            shown(&entry.name)
+        ));
+    }
+    landmarks.add_drawing(ready);
+    Ok(())
 }
 
 /// A ring the generator builds, under its id; none where a piece builds nothing of it.
@@ -907,13 +833,15 @@ pub(crate) fn say(line: String) -> bool {
 }
 
 /// Fetches the drawings a run of this area would ask for, for a run that only fills the caches.
-pub fn prewarm(elements: &[ProcessedElement], args: &Args) {
-    if !placed(args) || elements.is_empty() {
+pub fn prewarm(raw: OsmData, bbox: LLBBox, args: &Args) {
+    if !placed(args) {
         return;
     }
+    let spec = crate::projection::ProjectionSpec::from_args(args);
+    let (elements, ..) = osm_parser::parse_osm_data(raw, bbox, args.debug, &spec);
     let list = list::snapshot();
     let dir = list::cache_root();
-    for (i, _) in present(&list, elements) {
+    for (i, _) in present(&list, &elements) {
         let entry = &list.entries[i];
         let Some(drawing) = &entry.drawing else {
             continue;

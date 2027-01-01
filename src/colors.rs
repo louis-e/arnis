@@ -310,17 +310,6 @@ pub fn oklab_distance_lab(a: (f32, f32, f32), b: (f32, f32, f32)) -> f32 {
     dl * dl + da * da + db * db
 }
 
-/// Squared perceptual distance (Oklab) between two sRGB colors.
-#[cfg(test)]
-pub fn oklab_distance(from: &RGBTuple, to: &RGBTuple) -> f32 {
-    let a = rgb_to_oklab(from.0, from.1, from.2);
-    let b = rgb_to_oklab(to.0, to.1, to.2);
-    let dl = a.0 - b.0;
-    let da = a.1 - b.1;
-    let db = a.2 - b.2;
-    dl * dl + da * da + db * db
-}
-
 /// Oklab components (L, a, b) of an sRGB color, for callers that need to
 /// weight the axes differently (e.g. hue-faithful tag-colour matching).
 pub fn oklab_components(color: &RGBTuple) -> (f32, f32, f32) {
@@ -429,6 +418,10 @@ mod tests {
             assert_eq!(wall_colour_to_rgb_tuple(text), as_written, "{text}");
             assert_eq!(roof_colour_to_rgb_tuple(text), as_written, "{text}");
         }
+    }
+
+    fn oklab_distance(a: &RGBTuple, b: &RGBTuple) -> f32 {
+        oklab_distance_lab(oklab_components(a), oklab_components(b))
     }
 
     #[test]

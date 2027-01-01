@@ -90,14 +90,7 @@ impl TerrainHints {
         Self {
             peaks: peaks_in(data),
             tall_models: {
-                let mut models = if args.use_3d
-                    && !args.skip_objects()
-                    && args.mode != crate::args::GenerationMode::Blueprint
-                {
-                    crate::models_3d::wikidata::tall_models_in(data, args.buildings)
-                } else {
-                    Vec::new()
-                };
+                let mut models = Vec::new();
                 if crate::landmarks::placed(args) {
                     // Align to Streets settles the rotation later, so then every drawing counts.
                     let rotation = (!args.align_to_streets).then_some(args.rotation);
@@ -1653,33 +1646,14 @@ mod tests {
     }
 
     #[test]
-    fn model_headroom_ignores_removed_buildings_but_keeps_monuments() {
+    fn a_run_without_buildings_waits_for_no_overture_heights() {
         use clap::Parser;
-        let data = serde_json::from_str(
-            r#"{"elements": [
-                {"type": "node", "id": 1, "lat": 1.1, "lon": 2.1},
-                {"type": "node", "id": 2, "lat": 1.2, "lon": 2.2},
-                {"type": "way", "id": 3, "nodes": [1,2], "tags": {"building": "yes", "wikidata": "Q35525"}},
-                {"type": "node", "id": 4, "lat": 1.3, "lon": 2.3, "tags": {"historic": "monument", "wikidata": "Q9202"}},
-                {"type": "node", "id": 5, "lat": 1.4, "lon": 2.4, "tags": {"building": "yes", "wikidata": "Q35525"}}
-            ]}"#,
-        )
-        .unwrap();
-        let hints = |extra: &[&str]| {
-            // Isolate indexed models from landmarks placed by location.
-            let mut cmd = vec!["arnis", "--bbox", "1,2,3,4", "--props=none"];
-            cmd.extend_from_slice(extra);
-            let args = crate::args::Args::parse_from(cmd);
-            TerrainHints::from_osm(&data, &args, &PeakSource::none(), &OnceCell::new())
+        let waits = |extra: &[&str]| {
+            let cmd = [&["arnis", "--bbox", "1,2,3,4"], extra].concat();
+            TerrainHints::wants_overture(&crate::args::Args::parse_from(cmd))
         };
-        let all = hints(&[]);
-        assert_eq!(all.tall_models.len(), 3);
-        assert!(all.overture_follows);
-        let without = hints(&["--no-buildings"]);
-        assert!(!without.overture_follows);
-        assert_eq!(without.tall_models.len(), 1);
-        assert_eq!(without.tall_models[0].lat, 1.3);
-        assert!(hints(&["--mode=blueprint"]).tall_models.is_empty());
+        assert!(waits(&[]));
+        assert!(!waits(&["--no-buildings"]));
     }
 
     #[test]

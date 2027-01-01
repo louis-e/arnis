@@ -137,8 +137,7 @@ export const licenseText = `
 </div>
 </section>
 
-<!-- main.js adds the credits that are only known at runtime (3D models, facade
-     photographs) to the end of this grid. -->
+<!-- main.js adds the facade texture and photograph credits to the end of this grid. -->
 <section class="credits-section">
 <h3>Models, Textures and Fonts</h3>
 <div class="credits-list">

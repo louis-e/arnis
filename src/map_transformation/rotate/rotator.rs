@@ -45,8 +45,8 @@ pub fn rotator_from_json(config: &serde_json::Value) -> Result<Box<dyn Operator>
 }
 
 /// Tag keys holding an absolute compass bearing, which must turn with the map:
-/// the mapped roof direction and the one the laser saw. Excludes `direction`,
-/// already offset by models_3d, and `roof:orientation`.
+/// the mapped roof direction and the one the laser saw. Excludes `roof:orientation`,
+/// and `direction`, which turns only where `faces_a_bearing` says so.
 const BEARING_TAGS: [&str; 2] = ["roof:direction", crate::survey::roofs::DIRECTION_HINT];
 
 /// Parses a 16-point abbreviation, cardinal name or degrees into degrees from north.
