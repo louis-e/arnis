@@ -723,6 +723,20 @@ fn place_catenary_mast(
     }
 }
 
+/// Links two consecutive wire cells that are diagonal neighbours (a step up or down, or a
+/// corner), so the wire stays one 6-connected piece instead of one floating piece per level.
+fn join_wire(editor: &mut WorldEditor, prev: (i32, i32, i32), cur: (i32, i32, i32)) {
+    let ((px, py, pz), (cx, cy, cz)) = (prev, cur);
+    if px != cx && pz != cz {
+        editor.set_block_absolute(CHAIN_X, cx, py, pz, None, None);
+    }
+    for y in py.min(cy)..=py.max(cy) {
+        if y != cy {
+            editor.set_block_absolute(CHAIN_Y, cx, y, cz, None, None);
+        }
+    }
+}
+
 // Contact wire over the centreline plus cantilever masts at intervals.
 fn generate_catenary(
     editor: &mut WorldEditor,
@@ -736,6 +750,7 @@ fn generate_catenary(
         return;
     }
 
+    let mut prev: Option<(i32, i32, i32)> = None;
     for i in 0..n {
         let (cx, cz) = points[i];
         let (dx, dz) = travel_dir(points, i);
@@ -744,6 +759,10 @@ fn generate_catenary(
 
         let wire = if dx != 0 { CHAIN_X } else { CHAIN_Z };
         editor.set_block_absolute(wire, cx, wire_abs, cz, None, None);
+        if let Some(p) = prev {
+            join_wire(editor, p, (cx, wire_abs, cz));
+        }
+        prev = Some((cx, wire_abs, cz));
 
         if i.is_multiple_of(CATENARY_MAST_INTERVAL) {
             place_catenary_mast(
@@ -1678,11 +1697,16 @@ fn place_bridge_catenary(
     perps: &[(f32, f32)],
     sides: &[[RailDeckSide; 2]],
 ) {
+    let mut prev: Option<(i32, i32, i32)> = None;
     for (i, &(cx, cz)) in points.iter().enumerate() {
         let (dx, _) = travel_dir(points, i);
         let wire_y = ys[i] + CATENARY_WIRE_HEIGHT;
         let wire = if dx != 0 { CHAIN_X } else { CHAIN_Z };
         editor.set_block_absolute(wire, cx, wire_y, cz, None, None);
+        if let Some(p) = prev {
+            join_wire(editor, p, (cx, wire_y, cz));
+        }
+        prev = Some((cx, wire_y, cz));
 
         if !i.is_multiple_of(CATENARY_MAST_INTERVAL) {
             continue;
@@ -3219,6 +3243,22 @@ mod tests {
             editor.check_for_block(20, 0, 53, Some(&[GRAY_CONCRETE])),
             "mast foundation"
         );
+    }
+
+    #[test]
+    fn catenary_wire_stays_in_one_piece_along_a_diagonal_track() {
+        let xzbbox = XZBBox::rect_from_xz_lengths(200.0, 120.0).unwrap();
+        let mut editor = test_editor(&xzbbox);
+        let points: Vec<(i32, i32)> = (20..30).map(|i| (i, i)).collect();
+        let empty = CoordinateBitmap::new(&xzbbox);
+        generate_catenary(&mut editor, &points, &empty, &empty, &empty);
+        let y = editor.get_ground_level(20, 20) + CATENARY_WIRE_HEIGHT;
+        let wire = |x, z| editor.check_for_block_absolute(x, y, z, Some(&[CHAIN_X, CHAIN_Z]), None);
+        for i in 20..29 {
+            assert!(wire(i, i), "no wire at {i},{i}");
+            // Blocks that only share an edge leave a gap: one of the two corners joins them.
+            assert!(wire(i + 1, i) || wire(i, i + 1), "gap after {i},{i}");
+        }
     }
 
     #[test]
