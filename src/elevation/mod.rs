@@ -529,7 +529,7 @@ pub fn fetch_elevation_data(
 
     emit_gui_progress_update(10.0, "Downloading data...");
 
-    let raw = fetch_raw_with_fallback(&chain, bbox, grid_width, grid_height)?;
+    let raw = fetch_raw_with_fallback(&chain, bbox, grid_width, grid_height, seam)?;
 
     bench.mark("elev_raw_fetch");
     emit_gui_progress_update(12.0, "Processing elevation...");
@@ -861,24 +861,50 @@ pub fn cleanup_old_cached_tiles() {
     cache::spawn_throttled_cleanup();
 }
 
-/// Try each provider in `chain` until one delivers usable data. Non-final
-/// providers are skipped on error or mostly empty data (over-claiming bboxes).
+/// Check the raw samples before interpolation can hide a missing tile.
+/// One World can replace finished terrain. Its Earth providers already resolve
+/// lower zooms and sea level (0 m) before sampling. A remaining gap inside the
+/// area to keep needs another source. Gaps in the smoothing margin are fine.
+fn covers_selection(heights: &[Vec<f64>], seam: Option<Seam>) -> bool {
+    let Some(Seam { pad, .. }) = seam else {
+        // Standalone worlds can fill small gaps, but need a real starting point.
+        return heights.iter().flatten().any(|h| h.is_finite());
+    };
+    let end = heights.len().saturating_sub(pad);
+    pad < end
+        && heights[pad..end].iter().all(|row| {
+            let end = row.len().saturating_sub(pad);
+            pad < end && row[pad..end].iter().all(|h| h.is_finite())
+        })
+}
+
+/// Try each provider until one delivers usable data.
 fn fetch_raw_with_fallback(
     chain: &[Box<dyn ElevationProvider>],
     bbox: &LLBBox,
     grid_width: usize,
     grid_height: usize,
+    seam: Option<Seam>,
 ) -> Result<RawElevationGrid, Box<dyn std::error::Error>> {
     let last = chain.len() - 1;
     for (i, provider) in chain.iter().enumerate() {
         let name = provider.name();
-        let fetched = provider.fetch_raw(bbox, grid_width, grid_height);
+        let fetched = provider
+            .fetch_raw(bbox, grid_width, grid_height)
+            .and_then(|raw| {
+                if covers_selection(&raw.heights_meters, seam) {
+                    Ok(raw)
+                } else {
+                    Err(format!("{name} has missing elevation in the selected area").into())
+                }
+            });
         if fetched.is_err() {
             crate::net::note_uncached(&format!("elevation ({name})"));
         }
         match fetched {
             Ok(raw) => {
-                if i < last {
+                // A One World selection was checked above, excluding its margin.
+                if seam.is_none() && i < last {
                     let nan_ratio = compute_nan_ratio(&raw.heights_meters);
                     if nan_ratio > 0.5 {
                         eprintln!(
@@ -943,6 +969,68 @@ fn compute_nan_ratio(heights: &[Vec<f64>]) -> f64 {
         return 1.0;
     }
     nan_count as f64 / total as f64
+}
+
+#[cfg(test)]
+mod coverage_tests {
+    use super::*;
+
+    struct Grid(Vec<Vec<f64>>);
+
+    impl ElevationProvider for Grid {
+        fn name(&self) -> &'static str {
+            "fixture"
+        }
+        fn native_resolution_m(&self) -> f64 {
+            1.0
+        }
+        fn fetch_raw(
+            &self,
+            _: &LLBBox,
+            _: usize,
+            _: usize,
+        ) -> Result<RawElevationGrid, Box<dyn std::error::Error>> {
+            Ok(RawElevationGrid {
+                heights_meters: self.0.clone(),
+                source_pixels: None,
+                sea_floor: None,
+            })
+        }
+    }
+
+    #[test]
+    fn a_cached_margin_cannot_supply_a_one_world_selection() {
+        let bbox = LLBBox::new(0.003, -0.001, 0.007, 0.003).unwrap();
+        let seam = Some(Seam {
+            pad: 1,
+            origin: None,
+        });
+        let mut margin_only = vec![vec![100.0; 4]; 3];
+        margin_only[1][1..3].fill(f64::NAN);
+        let mut chain: Vec<Box<dyn ElevationProvider>> = vec![Box::new(Grid(margin_only))];
+        assert!(fetch_raw_with_fallback(&chain, &bbox, 4, 3, seam).is_err());
+
+        // The fallback has both selected cells, even though its margin is missing.
+        let mut ocean = vec![vec![f64::NAN; 4]; 3];
+        ocean[1][1..3].fill(0.0);
+        chain.push(Box::new(Grid(ocean)));
+        let raw = fetch_raw_with_fallback(&chain, &bbox, 4, 3, seam).unwrap();
+        assert_eq!(&raw.heights_meters[1][1..3], &[0.0, 0.0]);
+    }
+
+    #[test]
+    fn partial_tiles_do_not_overwrite_existing_terrain() {
+        let partial = [vec![-3.0, f64::NAN]];
+        // Large One World grids can have no margin.
+        let seam = Some(Seam {
+            pad: 0,
+            origin: None,
+        });
+        assert!(!covers_selection(&partial, seam));
+        assert!(covers_selection(&partial, None));
+        assert!(!covers_selection(&[vec![f64::NAN, f64::INFINITY]], None));
+        assert!(covers_selection(&[vec![0.0, -3.0]], seam));
+    }
 }
 
 #[cfg(test)]

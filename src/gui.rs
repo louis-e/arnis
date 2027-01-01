@@ -3893,7 +3893,7 @@ fn gui_start_generation(
             if args.skip_osm() {
                 map_transformation::align::no_map(&args);
                 // Ground data (terrain) only
-                let mut ground = ground::generate_ground_data(
+                let ground = ground::generate_ground_data(
                     &args,
                     bbox,
                     &crate::elevation::PeakSource::none(),
@@ -3901,6 +3901,8 @@ fn gui_start_generation(
                 if args.prewarm {
                     return prewarmed(&args, bbox);
                 }
+                offline_complete()?;
+                let mut ground = ground.inspect_err(|e| emit_gui_error(e))?;
                 let mut args = args;
                 settle(&mut args, &ground)?;
                 let args = args;
@@ -4060,16 +4062,17 @@ fn gui_start_generation(
                     return prewarmed(&args, bbox);
                 }
             }
+            let fetch_result = fetch_result.and_then(|raw| Ok((raw, ground?)));
             // Nothing to settle when the fetch failed: the run ends below.
             let mut args = args;
-            if fetch_result.is_ok() {
-                settle(&mut args, &ground)?;
+            if let Ok((_, ground)) = &fetch_result {
+                settle(&mut args, ground)?;
             }
             let args = args;
 
             // Run world generation
             match fetch_result {
-                Ok(raw_data) => {
+                Ok((raw_data, ground)) => {
                     // Same as run_cli: the building entries' values, before the map is parsed.
                     let mut raw_data = raw_data;
                     let building_values =

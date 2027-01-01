@@ -358,7 +358,6 @@ impl Ground {
         self.ground_level
     }
 
-    #[cfg(test)]
     pub fn new_flat(ground_level: i32) -> Self {
         Self {
             elevation_enabled: false,
@@ -592,7 +591,7 @@ impl Ground {
         body: CelestialBody,
         frame: &GroundFrame,
         peaks: &crate::elevation::PeakSource,
-    ) -> Self {
+    ) -> Result<Self, String> {
         let mut bench = crate::bench::Bench::new(benchmark);
         // Land cover, canopy and the snow line are Earth datasets keyed by
         // terrestrial lat/lon, so off Earth they return plausible nonsense.
@@ -713,7 +712,7 @@ impl Ground {
                             c.crop(plan.pad, plan.pad, final_w, final_h);
                         }
                     }
-                    Self {
+                    Ok(Self {
                         elevation_enabled: true,
                         extended_ceiling: elevation_data.extended_ceiling,
                         ground_level: base,
@@ -740,7 +739,7 @@ impl Ground {
                         origin: frame.origin(&requested_bbox),
                         anchor: frame.anchor,
                         roads_at_grade: None,
-                    }
+                    })
                 }
                 Err(e) => {
                     eprintln!("Failed to fetch elevation data: {}", e);
@@ -749,42 +748,13 @@ impl Ground {
                         let short: String = e.to_string().chars().take(200).collect();
                         send_log(
                             LogLevel::Warning,
-                            &format!("Elevation unavailable, using flat ground ({short})"),
+                            &format!("Elevation unavailable ({short})"),
                         );
                     }
-                    // Graceful fallback: disable elevation and keep provided ground_level.
-                    // Land cover we already fetched is discarded since it has no
-                    // elevation grid to align against.
                     // Still has to be collected before the scope can close.
                     drop(canopy_job.into_data());
-                    Self {
-                        elevation_enabled: false,
-                        extended_ceiling: false,
-                        ground_level,
-                        elevation_data: None,
-                        land_cover: None,
-                        canopy: None,
-                        survey: None,
-                        world_width: 0,
-                        world_height: 0,
-                        rotation_mask: None,
-                        snow_threshold_y: i32::MAX,
-                        alpine_band_m: crate::ground_decoration::ALPINE_BAND_METRES,
-                        climate: crate::climate::Climate::classify(
-                            frame.anchor.as_ref().unwrap_or(&requested_bbox),
-                        ),
-                        climate_field: None,
-                        water_rim: None,
-                        body,
-                        ecoregions: body
-                            .is_earth()
-                            .then(|| frame.ecoregions(&requested_bbox, plan.final_dims))
-                            .flatten(),
-                        winter: false,
-                        origin: frame.origin(&requested_bbox),
-                        anchor: frame.anchor,
-                        roads_at_grade: None,
-                    }
+                    // Flat ground would overwrite a One World.
+                    Err("Elevation unavailable. Try again.".to_string())
                 }
             }
         })
@@ -1913,13 +1883,13 @@ pub fn generate_ground_data(
     args: &Args,
     bbox: LLBBox,
     peaks: &crate::elevation::PeakSource,
-) -> Ground {
+) -> Result<Ground, String> {
     std::thread::scope(|scope| {
         let survey = scope.spawn(|| fetch_survey(args, &bbox));
-        let mut ground = generate_ground_layers(args, bbox, peaks);
+        let mut ground = generate_ground_layers(args, bbox, peaks)?;
         ground.set_survey(survey.join().ok().flatten());
         ground.apply_measured_canopy();
-        ground
+        Ok(ground)
     })
 }
 
@@ -1951,7 +1921,7 @@ fn generate_ground_layers(
     args: &Args,
     bbox: LLBBox,
     peaks: &crate::elevation::PeakSource,
-) -> Ground {
+) -> Result<Ground, String> {
     // Cleared before the scaler publishes its own: in the GUI a previous run's terrain top
     // would misgrade this world's map preview.
     crate::world_editor::common::set_terrain_top_y(args.ground_level);
@@ -1975,14 +1945,8 @@ fn generate_ground_layers(
             args.body,
             &frame,
             peaks,
-        );
-        let mut raised_for = ground.elevation_data.as_ref().and_then(|d| d.raised_for);
-        if auto && !ground.elevation_enabled {
-            raised_for = (!height.extended)
-                .then(|| flat_overflow(args, &bbox, ground.base_level(), peaks))
-                .flatten();
-            ground.extended_ceiling = height.extended || raised_for.is_some();
-        }
+        )?;
+        let raised_for = ground.elevation_data.as_ref().and_then(|d| d.raised_for);
         if auto && ground.extended_ceiling {
             let raised_for = raised_for.map(|r| r.with_overture(peaks, args.scale));
             extend_world_bounds(args, ground.base_level(), raised_for);
@@ -2001,7 +1965,7 @@ fn generate_ground_layers(
             ground.save_land_cover_debug_image("landcover_debug");
             ground.save_canopy_debug_image("canopy_debug");
         }
-        return ground;
+        return Ok(ground);
     }
     println!("{} Fetching land cover...", "[3/7]".bold());
     let mut ground = Ground::new_flat_with_land_cover(
@@ -2024,7 +1988,7 @@ fn generate_ground_layers(
     crate::world_editor::set_base_chunk_y(ground.base_level());
     crate::world_editor::set_terrain_floor_y(ground.base_level());
     crate::world_editor::set_base_chunk_block(filler_block_for(args.body));
-    ground
+    Ok(ground)
 }
 
 /// The terrain base, except in a One World with the extended floor: its base is the
