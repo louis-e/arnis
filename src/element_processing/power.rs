@@ -8,6 +8,7 @@
 use crate::block_definitions::*;
 use crate::bresenham::bresenham_line;
 use crate::element_processing::bridges::BridgeSurfaceMap;
+use crate::element_processing::railways::join_wire;
 use crate::floodfill_cache::{CoordinateBitmap, FloodFillCache};
 use crate::osm_parser::{ProcessedElement, ProcessedNode, ProcessedWay};
 use crate::world_editor::{min_y, world_max_y, WorldEditor};
@@ -836,9 +837,15 @@ fn generate_power_line(editor: &mut WorldEditor, way: &ProcessedWay, bridges: &B
             })
             .collect();
         let wire = string_wire(start_y, end_y, max_sag, need, &decks, clearance);
+        // Each conductor's last cell, so it stays one piece over a step or a corner.
+        let mut prev: [Option<(i32, i32, i32)>; 3] = [None; 3];
         for (bundle, y) in cells.iter().zip(wire) {
-            for &(x, z) in bundle {
+            for (&(x, z), prev) in bundle.iter().zip(&mut prev) {
                 editor.set_block_absolute(chain_block, x, y, z, None, None);
+                if let Some(p) = *prev {
+                    join_wire(editor, p, (x, y, z));
+                }
+                *prev = Some((x, y, z));
             }
         }
     }
@@ -1087,6 +1094,45 @@ mod line_tests {
             !(0..120).any(|x| wire(&editor, x, 15, 50)),
             "wire at the old height"
         );
+    }
+
+    // A wire on a diagonal line is one piece: chain blocks that only share an edge do not touch.
+    #[test]
+    fn a_diagonal_power_line_is_one_piece_of_wire() {
+        let xzbbox = XZBBox::rect_from_xz_lengths(120.0, 120.0).unwrap();
+        let llbbox = LLBBox::new(54.6, 9.9, 54.61, 9.91).unwrap();
+        let mut editor = WorldEditor::new(PathBuf::from("/dev/null/unused"), &xzbbox, llbbox);
+        generate_power_line(
+            &mut editor,
+            &line(
+                vec![node(1, 10, 10, &[]), node(2, 70, 70, &[])],
+                &[("power", "minor_line")],
+            ),
+            &BridgeSurfaceMap::empty(),
+        );
+        let mut all: Vec<(i32, i32, i32)> = Vec::new();
+        for x in 0..120 {
+            for z in 0..120 {
+                let chain = |&y: &i32| {
+                    let links: &[Block] = &[CHAIN_X, CHAIN_Y, CHAIN_Z];
+                    editor.check_for_block_absolute(x, y, z, Some(links), None)
+                };
+                all.extend((-64..80).filter(chain).map(|y| (x, y, z)));
+            }
+        }
+        assert!(all.len() >= 60, "no wire");
+        let mut seen = vec![all[0]];
+        let mut next = 0;
+        while let Some(&(x, y, z)) = seen.get(next) {
+            next += 1;
+            for &(a, b, c) in &all {
+                if (a - x).abs() + (b - y).abs() + (c - z).abs() == 1 && !seen.contains(&(a, b, c))
+                {
+                    seen.push((a, b, c));
+                }
+            }
+        }
+        assert_eq!(seen.len(), all.len(), "the wire is in pieces");
     }
 
     // Towers hold the outer wires at their arm ends, just under the insulators.

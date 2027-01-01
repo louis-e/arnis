@@ -725,7 +725,7 @@ fn place_catenary_mast(
 
 /// Links two consecutive wire cells that are diagonal neighbours (a step up or down, or a
 /// corner), so the wire stays one 6-connected piece instead of one floating piece per level.
-fn join_wire(editor: &mut WorldEditor, prev: (i32, i32, i32), cur: (i32, i32, i32)) {
+pub(crate) fn join_wire(editor: &mut WorldEditor, prev: (i32, i32, i32), cur: (i32, i32, i32)) {
     let ((px, py, pz), (cx, cy, cz)) = (prev, cur);
     if px != cx && pz != cz {
         editor.set_block_absolute(CHAIN_X, cx, py, pz, None, None);
