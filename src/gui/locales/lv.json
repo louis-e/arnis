@@ -667,7 +667,7 @@
   "meld_plan_tip": "Izvēlētajam apgabalam un pašreizējiem iestatījumiem parāda, kurus datus darbs nolasa un cik daudz no tiem kešatmiņās jau ir. Tikai nolasa disku.",
   "overture_tip": "Pievieno ēkas, kuru trūkst OpenStreetMap, izmantojot Overture Maps pamatnes. Visvairāk palīdz lauku apvidos. Tās tiek noteiktas no satelītattēliem, tāpēc dažas var būt kļūdainas.",
   "models_3d_tip": "Pievieno slavenu orientieru 3D modeļus, piemēram, Eifeļa torni, un priekšmetus, piemēram, automašīnas, laivas, celtņus, lidmašīnas un vēja turbīnas.",
-  "signage_tip": "Lasāmas attēlu zīmes. Pamata aptver ielu nosaukumus, ceļa zīmes, sabiedriskā transporta pieturas un reklāmas stendus. Pilnas pievieno veikalu nosaukumus, māju numurus un gājēju pāreju zīmes. Tikai Java.",
+  "signage_tip": "Lasāmas attēlu zīmes. Pamata aptver ielu nosaukumus, ceļa zīmes, sabiedriskā transporta pieturas un reklāmas stendus. Pilnas pievieno veikalu nosaukumus, māju numurus un gājēju pāreju zīmes.",
   "winter_tip": "Pārklāj zemi, jumtus un kokus ar sniegu, sasaldē upes un ezerus un padara katru biomu sniegotu, tāpēc spēlē sniegs turpina snigt. Ceļi paliek tīri.",
   "christmas_tip": "Ziemassvētku tirdziņi ar koka namiņiem, izrotāta egle, piramīdas, sveču arkas, Betlēmes ainas un gaismu virtenes tur, kur tās atzīmētas OpenStreetMap, kā arī egle galvenajā laukumā un gaismas virs vecpilsētas ielām tur, kur nekas nav atzīmēts. “Auto” tās uzstāda no 20. novembra līdz 6. janvārim, bet “Ieslēgts” un “Izslēgts” darbojas jebkurā datumā. Sniegs uz namiņiem nāk kopā ar “Ziema”.",
   "post_apocalyptic_tip": "Pārvērš pilsētu drupās: daļēji sabrukušas ēkas, izsisti logi, sašķelti ceļi ar zāli, gruveši, sūnas un vīteņaugi, un visas gaismas izslēgtas. Labi sader ar Zombiju uzliesmojumu.",

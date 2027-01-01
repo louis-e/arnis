@@ -230,6 +230,7 @@ mod tests {
             DecalKey::Traffic(TrafficSign::NoEntry),
             DecalKey::Traffic(TrafficSign::PriorityRoad),
             DecalKey::Traffic(TrafficSign::Crossing),
+            DecalKey::Traffic(TrafficSign::PedestrianWarning),
             DecalKey::Traffic(TrafficSign::OneWay),
             DecalKey::Traffic(TrafficSign::NoParking),
             DecalKey::Traffic(TrafficSign::DeadEnd),

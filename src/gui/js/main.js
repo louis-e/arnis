@@ -4323,7 +4323,7 @@ function refreshGenerationRows() {
   setSegmentedRowAvailable('field-preset-group', !limits.fields, limits.fields);
   setSegmentedRowAvailable('christmas-group', !limits.christmas, limits.christmas);
   setSegmentedRowAvailable('max-tree-size-group', !limits.treePack, limits.treePack);
-  const signWhy = selectedWorldFormat === 'java' ? limits.details : 'reason_java';
+  const signWhy = ['java', 'bedrock'].includes(selectedWorldFormat) ? limits.details : 'reason_java_bedrock';
   setSegmentedRowAvailable('signage-group', !signWhy, signWhy);
   refreshGameplayRows();
   refreshLidarRows();

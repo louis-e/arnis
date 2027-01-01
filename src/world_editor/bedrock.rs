@@ -13,7 +13,11 @@ use crate::bedrock_block_map::{
 use crate::block_definitions::{Block, AIR};
 use crate::coordinate_system::cartesian::XZBBox;
 use crate::coordinate_system::geographic::LLBBox;
+use crate::decals::render::{render, PreviewRaster};
+use crate::decals::DecalKey;
+use crate::element_processing::signage::SignageContext;
 use crate::ground::Ground;
+use crate::map_renderer::PreviewAccumulator;
 use crate::progress::emit_gui_progress_update;
 use crate::world_utils::{check_disk_space, estimated_world_bytes, WorldSizeOptions};
 
@@ -447,6 +451,64 @@ struct BedrockBlockState {
     version: i32,
 }
 
+/// A run of sorted records, split into size-limited, non-overlapping tables.
+struct TableRun<'a> {
+    path: &'a Path,
+    next: &'a AtomicU64,
+    sequence: u64,
+    limit: usize,
+    opts: Options,
+    writer: Option<TableWriter>,
+    tables: Vec<BulkTable>,
+}
+
+impl<'a> TableRun<'a> {
+    fn new(path: &'a Path, next: &'a AtomicU64, sequence: u64, limit: usize) -> Self {
+        Self {
+            path,
+            next,
+            sequence,
+            limit,
+            opts: bedrock_db_options(),
+            writer: None,
+            tables: Vec::new(),
+        }
+    }
+
+    fn add(&mut self, key: &[u8], value: &[u8]) -> Result<(), BedrockSaveError> {
+        let table = match self.writer.as_mut() {
+            Some(table) => table,
+            None => {
+                let number = self.next.fetch_add(1, Ordering::Relaxed);
+                self.writer.insert(TableWriter::create(
+                    &self.opts,
+                    self.path,
+                    number,
+                    self.sequence,
+                )?)
+            }
+        };
+        table.add(key, value)?;
+        self.sequence += 1;
+        if table.size_estimate() >= self.limit {
+            self.close()?;
+        }
+        Ok(())
+    }
+
+    fn close(&mut self) -> Result<(), BedrockSaveError> {
+        if let Some(table) = self.writer.take() {
+            self.tables.extend(table.finish()?);
+        }
+        Ok(())
+    }
+
+    fn finish(mut self) -> Result<Vec<BulkTable>, BedrockSaveError> {
+        self.close()?;
+        Ok(self.tables)
+    }
+}
+
 /// Writer for Bedrock Edition worlds
 pub struct BedrockWriter {
     mcworld_path: PathBuf,
@@ -469,6 +531,8 @@ pub struct BedrockWriter {
     addon: Option<crate::bedrock_addon::Addon>,
     /// The id of the arnismc.com map in the frame at spawn.
     branding_map_id: Option<i32>,
+    signage: Option<Arc<SignageContext>>,
+    preview: Option<Arc<PreviewAccumulator>>,
 }
 
 impl BedrockWriter {
@@ -510,12 +574,24 @@ impl BedrockWriter {
             size_options: WorldSizeOptions::default(),
             addon: None,
             branding_map_id: None,
+            signage: None,
+            preview: None,
         }
     }
 
     /// The arnismc.com map a frame of the world holds, to write its image.
     pub fn with_branding_map(mut self, id: Option<i32>) -> Self {
         self.branding_map_id = id;
+        self
+    }
+
+    pub fn with_signage(
+        mut self,
+        signage: Option<Arc<SignageContext>>,
+        preview: Option<Arc<PreviewAccumulator>>,
+    ) -> Self {
+        self.signage = signage;
+        self.preview = preview;
         self
     }
 
@@ -947,106 +1023,98 @@ impl BedrockWriter {
         progress: &SaveProgress,
     ) -> Result<Vec<BulkTable>, BedrockSaveError> {
         let next_table = AtomicU64::new(1);
-        // The map's key lies among the chunks' own, and tables must not overlap: it is written
-        // where it sorts, before the chunk at `map_at` or after the last one.
-        let map = self.branding_map_record()?;
-        let map_at = map.as_ref().map_or(0, |(key, _)| {
-            chunks.partition_point(|&(x, z, _)| chunk_key_prefix(x, z).as_slice() < key.as_slice())
-        });
-        let runs = chunks
+        // A table's key range cannot straddle the maps. All map keys start with
+        // "map_", which as a little-endian chunk X is outside the playable world.
+        // Leave that interval free until we know which frames survived placement.
+        let split = chunks.partition_point(|&(x, _, _)| x.to_le_bytes() < *b"map_");
+        let (left, right) = chunks.split_at(split);
+        let runs = left
             .par_chunks(chunks_per_run)
+            .chain(right.par_chunks(chunks_per_run))
             .enumerate()
-            .map(|(run, run_chunks)| {
-                let start = run * chunks_per_run;
-                let end = start + run_chunks.len();
-                let here = (start..end).contains(&map_at)
-                    || (map_at == chunks.len() && end == chunks.len());
-                let extra = map
-                    .as_ref()
-                    .filter(|_| here)
-                    .map(|record| (map_at - start, record));
-                // Unique across runs, though nothing needs that of keys that never repeat.
+            .map(|(run, chunks)| {
                 let first_sequence = (run * chunks_per_run * SEQUENCES_PER_CHUNK) as u64 + 1;
-                self.write_table_run(
-                    db_path,
-                    run_chunks,
-                    extra,
-                    first_sequence,
-                    max_table_bytes,
-                    &next_table,
-                    progress,
-                )
+                let mut out = TableRun::new(db_path, &next_table, first_sequence, max_table_bytes);
+                let mut used = BTreeSet::new();
+                for &(x, z, chunk) in chunks {
+                    let mut records = self.encode_chunk_records(x, z, chunk, &mut used)?;
+                    records.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+                    for (key, value) in records {
+                        out.add(&key, &value)?;
+                    }
+                    progress.chunk_done();
+                }
+                Ok((out.finish()?, used))
             })
-            .collect::<Result<Vec<_>, _>>()?;
-        Ok(runs.into_iter().flatten().collect())
-    }
-
-    /// The database record of the arnismc.com map at spawn, where the world has it.
-    fn branding_map_record(&self) -> Result<Option<DbRecord>, BedrockSaveError> {
-        let Some(id) = self.branding_map_id else {
-            return Ok(None);
-        };
-        let rgba = match crate::map_item::branding_map_rgba() {
-            Ok(rgba) => rgba,
-            Err(e) => {
-                eprintln!("Warning: Failed to create arnismc.com map: {e}");
-                return Ok(None);
-            }
-        };
-        let (key, map) = bedrock_entities::map_record(id, rgba);
-        let value =
-            nbtx::to_le_bytes(&map).map_err(|e| BedrockSaveError::Nbt(format!("map: {e}")))?;
-        Ok(Some((key, value)))
-    }
-
-    /// Writes a run of chunks, in key order, as one or more tables and returns them. `extra`
-    /// is a record of its own and the chunk it goes before, or the run's length.
-    #[allow(clippy::too_many_arguments)]
-    fn write_table_run(
-        &self,
-        db_path: &Path,
-        chunks: &[(i32, i32, &ChunkToModify)],
-        extra: Option<(usize, &DbRecord)>,
-        first_sequence: u64,
-        max_table_bytes: usize,
-        next_table: &AtomicU64,
-        progress: &SaveProgress,
-    ) -> Result<Vec<BulkTable>, BedrockSaveError> {
-        let opts = bedrock_db_options();
+            .collect::<Result<Vec<_>, BedrockSaveError>>()?;
+        let first_map_sequence = (runs.len() * chunks_per_run * SEQUENCES_PER_CHUNK) as u64 + 1;
         let mut tables = Vec::new();
-        let mut writer: Option<TableWriter> = None;
-        let mut sequence = first_sequence;
-        for (i, &(abs_x, abs_z, chunk)) in chunks.iter().enumerate() {
-            let mut records = self.encode_chunk_records(abs_x, abs_z, chunk)?;
-            if let Some((at, record)) = extra {
-                if at == i || (at == chunks.len() && i + 1 == at) {
-                    records.push(record.clone());
+        let mut used = BTreeSet::new();
+        for (run, ids) in runs {
+            tables.extend(run);
+            used.extend(ids);
+        }
+        let mut maps = TableRun::new(db_path, &next_table, first_map_sequence, max_table_bytes);
+        self.write_maps(&mut maps, &used)?;
+        tables.extend(maps.finish()?);
+        Ok(tables)
+    }
+
+    /// LevelDB sorts decimal map ids as bytes. Sort references, never images:
+    /// the full set of raw RGBA tiles could take nearly two gigabytes.
+    fn write_maps(
+        &self,
+        out: &mut TableRun<'_>,
+        used: &BTreeSet<i32>,
+    ) -> Result<(), BedrockSaveError> {
+        let mut tiles = Vec::new();
+        if let Some(id) = self.branding_map_id {
+            tiles.push((id, None));
+        }
+        if let Some(ctx) = &self.signage {
+            for (key, entry) in ctx.registry.iter() {
+                for row in 0..entry.rows {
+                    for col in 0..entry.cols {
+                        let id = entry.tile_id(col, row);
+                        if used.contains(&id) {
+                            tiles.push((id, Some((key, col, row))));
+                        }
+                    }
                 }
             }
-            records.sort_unstable_by(|a, b| a.0.cmp(&b.0));
-
-            let table = match writer.as_mut() {
-                Some(table) => table,
-                None => {
-                    let number = next_table.fetch_add(1, Ordering::Relaxed);
-                    writer.insert(TableWriter::create(&opts, db_path, number, sequence)?)
+        }
+        tiles.sort_by_cached_key(|(id, _)| id.to_string());
+        let mut panel = None;
+        for (id, tile) in tiles {
+            let rgba = if let Some((key, col, row)) = tile {
+                if panel.as_ref().map(|(k, _)| *k) != Some(key) {
+                    let raster = match (key, &self.preview) {
+                        (DecalKey::LocalMap { .. }, Some(p)) => Some(PreviewRaster {
+                            img: p.render_image(),
+                            min_x: p.min_x(),
+                            min_z: p.min_z(),
+                            step: p.step(),
+                        }),
+                        _ => None,
+                    };
+                    panel = Some((key, render(key, raster.as_ref())));
+                }
+                panel.as_ref().unwrap().1.tile_rgba(col, row)
+            } else {
+                match crate::map_item::branding_map_rgba() {
+                    Ok(rgba) => rgba,
+                    Err(e) => {
+                        eprintln!("Warning: Failed to create arnismc.com map: {e}");
+                        continue;
+                    }
                 }
             };
-            for (key, value) in &records {
-                table.add(key, value)?;
-            }
-            sequence += records.len() as u64;
-            if table.size_estimate() >= max_table_bytes {
-                if let Some(full) = writer.take() {
-                    tables.extend(full.finish()?);
-                }
-            }
-            progress.chunk_done();
+            let (key, map) = bedrock_entities::map_record(id, rgba);
+            let value =
+                nbtx::to_le_bytes(&map).map_err(|e| BedrockSaveError::Nbt(format!("map: {e}")))?;
+            out.add(&key, &value)?;
         }
-        if let Some(table) = writer {
-            tables.extend(table.finish()?);
-        }
-        Ok(tables)
+        Ok(())
     }
 
     /// Encodes every LevelDB record for one chunk: version, Data3D, subchunks, then entities.
@@ -1055,6 +1123,7 @@ impl BedrockWriter {
         abs_chunk_x: i32,
         abs_chunk_z: i32,
         chunk: &ChunkToModify,
+        used_maps: &mut BTreeSet<i32>,
     ) -> Result<ChunkRecords, BedrockSaveError> {
         let chunk_pos = (abs_chunk_x, abs_chunk_z);
         let mut records: ChunkRecords = Vec::with_capacity(chunk.sections.len() + 4);
@@ -1074,30 +1143,41 @@ impl BedrockWriter {
             build_chunk_key_bytes(chunk_pos, KeyTypeTag::Data3D, None),
             self.create_data3d(abs_chunk_x, abs_chunk_z, chunk),
         ));
-        // Bedrock's item frames are blocks, so each needs an empty cell in a stored section;
-        // one in a wall would cut a hole into it.
-        let mut frame_cells = std::collections::HashSet::new();
+        // Frames are blocks. Preserve walls and other solid blocks, even when
+        // another element was placed after the sign.
+        let (bottom, top) = self.section_span();
         // Only frames are written here, so an entity that does not read back is passed over.
-        let entities: Vec<_> = chunk
+        let mut frames: Vec<_> = chunk
             .entities
             .iter()
             .filter_map(|e| e.decode().ok())
-            .collect();
-        let frames: Vec<_> = entities
-            .iter()
-            .filter_map(bedrock_entities::item_frame)
+            .filter_map(|e| bedrock_entities::item_frame(&e))
             .filter(|((x, y, z), _, _)| {
                 x >> 4 == abs_chunk_x
                     && z >> 4 == abs_chunk_z
-                    && chunk.sections.get((y >> 4) as i8).is_some()
+                    && (bottom..=top).contains(&(y >> 4))
                     && chunk
                         .get_block((x & 15) as u8, *y, (z & 15) as u8)
-                        .is_none()
-                    && frame_cells.insert((*x, *y, *z))
+                        .is_none_or(|b| b == AIR || super::is_passable_cover(b.name()))
             })
             .collect();
+        // The spawn display is added last. Give it first claim on its cell
+        // without changing the order of the other frames or saving a losing map.
+        if let Some(id) = self.branding_map_id {
+            if let Some(i) = frames
+                .iter()
+                .position(|(_, _, frame)| bedrock_entities::frame_map_id(frame) == Some(id))
+            {
+                frames[..=i].rotate_right(1);
+            }
+        }
+        let mut frame_cells = std::collections::HashSet::new();
+        frames.retain(|(pos, _, _)| frame_cells.insert(*pos));
         let mut overrides: StdHashMap<i8, StdHashMap<usize, BedrockBlock>> = StdHashMap::new();
-        for ((x, y, z), block, _) in &frames {
+        for ((x, y, z), block, entity) in &frames {
+            if let Some(id) = bedrock_entities::frame_map_id(entity) {
+                used_maps.insert(id);
+            }
             let index =
                 (y.rem_euclid(16) * 256 + z.rem_euclid(16) * 16 + x.rem_euclid(16)) as usize;
             overrides
@@ -1120,6 +1200,18 @@ impl BedrockWriter {
                 build_chunk_key_bytes(chunk_pos, KeyTypeTag::SubChunkPrefix, Some(section_y)),
                 bytes,
             ));
+        }
+
+        // A frame at y=16n can be the only block in the next subchunk.
+        for (&y, cells) in &overrides {
+            if chunk.sections.get(y).is_none() {
+                let (bytes, _) =
+                    self.encode_subchunk(&SectionToModify::default(), y, Some(cells))?;
+                records.push((
+                    build_chunk_key_bytes(chunk_pos, KeyTypeTag::SubChunkPrefix, Some(y)),
+                    bytes,
+                ));
+            }
         }
 
         // No entity record: the Java entities other than frames have no Bedrock form.
@@ -2942,7 +3034,7 @@ mod tests {
     }
 
     /// Every compound of a record that holds several back to back.
-    fn compounds(mut bytes: &[u8]) -> Vec<StdHashMap<String, nbtx::Value>> {
+    pub(super) fn compounds(mut bytes: &[u8]) -> Vec<StdHashMap<String, nbtx::Value>> {
         let mut out = Vec::new();
         while !bytes.is_empty() {
             out.push(nbtx::from_le_bytes(&mut bytes).expect("compound"));
@@ -3002,6 +3094,7 @@ mod tests {
                 0,
                 0,
                 world.get_or_create_region(0, 0).get_or_create_chunk(0, 0),
+                &mut BTreeSet::new(),
             )
             .unwrap()
             .into_iter()
@@ -3113,6 +3206,7 @@ mod tests {
                 0,
                 0,
                 world.get_or_create_region(0, 0).get_or_create_chunk(0, 0),
+                &mut BTreeSet::new(),
             )
             .unwrap();
         let key = build_chunk_key_bytes((0, 0), KeyTypeTag::BlockEntity, None);
@@ -3137,6 +3231,50 @@ mod tests {
     }
 
     #[test]
+    fn spawn_branding_wins_a_frame_cell_in_either_order() {
+        use super::super::{WorldEditor, WorldFormat};
+        use nbtx::Value as V;
+        let area = XZBBox::rect_from_min_max(0, 0, 31, 31).unwrap();
+        let mut editor = WorldEditor::new_with_format_and_name(
+            PathBuf::new(),
+            &area,
+            LLBBox::new(54.6, 9.9, 54.61, 9.91).unwrap(),
+            WorldFormat::BedrockMcWorld,
+            None,
+            None,
+            false,
+        );
+        assert!(editor.place_map_decal_ex(5, 2, 8, 2, 101, 0, false, true));
+        editor.place_branding_map_only(5, 5, 100);
+        let writer = test_writer(PathBuf::new()).with_branding_map(editor.branding_map_id);
+        let chunk = editor
+            .world
+            .get_or_create_region(0, 0)
+            .get_or_create_chunk(0, 0);
+        assert_eq!(chunk.entities.len(), 2);
+        for _ in 0..2 {
+            let mut used = BTreeSet::new();
+            let records: StdHashMap<_, _> = writer
+                .encode_chunk_records(0, 0, chunk, &mut used)
+                .unwrap()
+                .into_iter()
+                .collect();
+            assert_eq!(used, BTreeSet::from([100]));
+            let entities =
+                compounds(&records[&build_chunk_key_bytes((0, 0), KeyTypeTag::BlockEntity, None)]);
+            assert_eq!(entities.len(), 1);
+            let V::Compound(item) = &entities[0]["Item"] else {
+                panic!("missing map")
+            };
+            let V::Compound(tag) = &item["tag"] else {
+                panic!("missing map tag")
+            };
+            assert_eq!(tag["map_uuid"], V::Long(100));
+            chunk.entities.reverse();
+        }
+    }
+
+    #[test]
     fn kelp_gets_water_in_the_second_layer_and_frames_skip_walls() {
         use fastnbt::Value as V;
         let mut world = WorldToModify::default();
@@ -3154,7 +3292,7 @@ mod tests {
         let writer = test_writer(PathBuf::from("unused.mcworld"));
         let chunk = world.get_or_create_region(0, 0).get_or_create_chunk(0, 0);
         let records: StdHashMap<Vec<u8>, Vec<u8>> = writer
-            .encode_chunk_records(0, 0, chunk)
+            .encode_chunk_records(0, 0, chunk, &mut BTreeSet::new())
             .unwrap()
             .into_iter()
             .collect();
@@ -3321,7 +3459,11 @@ mod leveldb_tests {
     fn expected_records(writer: &BedrockWriter, world: &WorldToModify) -> Vec<DbRecord> {
         let mut records: Vec<DbRecord> = sorted_chunks(world)
             .into_iter()
-            .flat_map(|(x, z, chunk)| writer.encode_chunk_records(x, z, chunk).unwrap())
+            .flat_map(|(x, z, chunk)| {
+                writer
+                    .encode_chunk_records(x, z, chunk, &mut BTreeSet::new())
+                    .unwrap()
+            })
             .collect();
         records.sort();
         records
@@ -3348,6 +3490,102 @@ mod leveldb_tests {
         // Version, finalized state, Data3D and three subchunks per chunk.
         assert_eq!(expected.len(), 400 * 6);
         assert_eq!(read_all(&db_path), expected);
+    }
+
+    #[test]
+    fn signs_round_trip_across_chunks_with_only_the_maps_in_use() {
+        use super::super::{WorldEditor, WorldFormat};
+        use crate::block_definitions::STONE;
+        use crate::decals::{TextStyle, TrafficSign};
+        use nbtx::Value as V;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let bounds = XZBBox::rect_from_min_max(-32, -32, 63, 63).unwrap();
+        let mut editor = WorldEditor::new_with_format_and_name(
+            tmp.path().to_owned(),
+            &bounds,
+            LLBBox::new(54.6, 9.9, 54.61, 9.91).unwrap(),
+            WorldFormat::BedrockMcWorld,
+            None,
+            None,
+            false,
+        );
+        let name = DecalKey::text(TextStyle::Fascia, "Café Central", 2);
+        let stop = DecalKey::Traffic(TrafficSign::Stop);
+        let ctx = Arc::new(SignageContext::with_keys(vec![name.clone(), stop.clone()]));
+        editor.set_signage(ctx.clone());
+        // Both frames across a chunk boundary, each alone in its section.
+        for x in [15, 16] {
+            editor.set_block_absolute(STONE, x, 16, -1, None, None);
+            editor.set_block_absolute(STONE, x, 15, 0, None, None);
+        }
+        assert!(editor.place_decal(15, 16, -1, 3, &name));
+        // Bedrock cannot hang another frame back-to-back in that cell.
+        assert!(!editor.place_decal(15, 16, 1, 2, &stop));
+        // A later solid block wins and must not leave an orphaned map.
+        assert!(editor.place_decal(5, 16, 1, 2, &stop));
+        editor.set_block_absolute(STONE, 5, 16, 0, None, None);
+        editor.set_block_absolute(STONE, 1, 8, 1, None, None);
+        assert!(editor.place_wall_sign(1, 8, 1, 3, &["中央通り", "二丁目"]));
+
+        let writer = writer(tmp.path())
+            .with_branding_map(Some(1_000_000))
+            .with_signage(Some(ctx.clone()), None);
+        let db_path = tmp.path().join("db");
+        fs::create_dir_all(&db_path).unwrap();
+        let chunks = sorted_chunks(&editor.world);
+        let progress = SaveProgress::new(chunks.len());
+        let tables = writer
+            .write_tables(&db_path, &chunks, 1, 1, &progress)
+            .unwrap();
+        install_tables(&bedrock_db_options(), &db_path, 1, tables).unwrap();
+        let records: BTreeMap<_, _> = read_all(&db_path).into_iter().collect();
+        assert_eq!(
+            records
+                .keys()
+                .filter(|key| key.starts_with(b"map_"))
+                .count(),
+            3
+        );
+        assert!(records.contains_key(b"map_1000000".as_slice()));
+        let canvas = render(&name, None);
+        let entry = ctx.registry.get(&name).unwrap();
+        for col in 0..2 {
+            let id = entry.tile_id(col, 0);
+            let map = &records[format!("map_{id}").as_bytes()];
+            let map = &super::tests::compounds(map)[0];
+            assert_eq!(map["mapId"], V::Long(i64::from(id)));
+            assert_eq!(map["mapLocked"], V::Byte(1));
+            assert_eq!(map["colors"], V::ByteArray(canvas.tile_rgba(col, 0)));
+            let pos = (col as i32, 0);
+            let sub = &records[&build_chunk_key_bytes(pos, KeyTypeTag::SubChunkPrefix, Some(1))];
+            assert!(sub.windows(15).any(|s| s == b"minecraft:frame"));
+            let entities = super::tests::compounds(
+                &records[&build_chunk_key_bytes(pos, KeyTypeTag::BlockEntity, None)],
+            );
+            let frames: Vec<_> = entities
+                .iter()
+                .filter(|e| e["id"] == V::String("ItemFrame".into()))
+                .collect();
+            assert_eq!(frames.len(), 1);
+            let V::Compound(item) = &frames[0]["Item"] else {
+                panic!("no map item")
+            };
+            let V::Compound(tag) = &item["tag"] else {
+                panic!("no map tag")
+            };
+            assert_eq!(tag["map_uuid"], V::Long(i64::from(id)));
+            if col == 0 {
+                let sign = entities
+                    .iter()
+                    .find(|e| e["id"] == V::String("Sign".into()))
+                    .unwrap();
+                let V::Compound(front) = &sign["FrontText"] else {
+                    panic!("no front text")
+                };
+                assert_eq!(front["Text"], V::String("中央通り\n二丁目".into()));
+            }
+        }
     }
 
     /// The map at spawn is one more record, whichever run or table it falls into.

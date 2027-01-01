@@ -2,8 +2,8 @@
 //! with the name struck through on the back where the country does that for traffic leaving.
 //! Signs mapped in OpenStreetMap (`traffic_sign=city_limit`) stand where they are mapped.
 //! Elsewhere a sign goes up where a through road comes out of open country into continuous
-//! building, named after the town, city or village the road is heading into. Java only, like
-//! all signage; the panels are drawn by `crate::decals::guide`.
+//! building, named after the town, city or village the road is heading into. The panels are
+//! drawn by `crate::decals::guide`.
 
 use crate::block_definitions::*;
 use crate::coordinate_system::cartesian::XZBBox;

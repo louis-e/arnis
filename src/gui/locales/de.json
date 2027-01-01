@@ -667,7 +667,7 @@
   "meld_plan_tip": "Zeigt für den gewählten Bereich und die aktuellen Einstellungen, welche Daten ein Durchlauf liest und wie viel davon die Caches bereits enthalten. Liest nur die Festplatte.",
   "overture_tip": "Fügt Gebäude hinzu, die in OpenStreetMap fehlen, anhand von Gebäudegrundrissen von Overture Maps. Hilft am meisten in ländlichen Gebieten. Sie werden aus Satellitenbildern erkannt, daher können einige falsch sein.",
   "models_3d_tip": "Fügt 3D-Modelle berühmter Wahrzeichen wie des Eiffelturms hinzu sowie Objekte wie Autos, Boote, Kräne, Flugzeuge und Windräder.",
-  "signage_tip": "Lesbare Bildschilder. Standard umfasst Straßennamen, Verkehrsschilder, Haltestellen und Werbetafeln. Voll fügt Geschäftsnamen, Hausnummern und Übergangsschilder hinzu. Nur Java.",
+  "signage_tip": "Lesbare Bildschilder. Standard umfasst Straßennamen, Verkehrsschilder, Haltestellen und Werbetafeln. Voll fügt Geschäftsnamen, Hausnummern und Übergangsschilder hinzu.",
   "winter_tip": "Bedeckt Boden, Dächer und Bäume mit Schnee, lässt Flüsse und Seen zufrieren und macht jedes Biom verschneit, sodass es im Spiel weiterschneit. Straßen bleiben frei.",
   "christmas_tip": "Weihnachtsmärkte mit Holzbuden, ein geschmückter Baum, Pyramiden, Schwibbögen, Krippen und Lichterketten, wo OpenStreetMap sie verzeichnet, dazu ein Baum auf dem Hauptplatz und Lichter über den Altstadtgassen, wo es keine verzeichnet. Automatisch baut sie vom 20. November bis zum 6. Januar auf; An und Aus gelten unabhängig vom Datum. Schnee auf den Buden gibt es mit Winter.",
   "post_apocalyptic_tip": "Verwandelt die Stadt in Ruinen: teilweise eingestürzte Gebäude, zerbrochene Fenster, rissige Straßen mit Gras, Schutt, Moos und Ranken, und alle Lichter aus. Passt gut zu Zombie-Ausbruch.",

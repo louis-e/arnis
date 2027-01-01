@@ -1591,7 +1591,7 @@ fn launch_tower(editor: &mut WorldEditor, line: &Line, i: usize) {
     }
 }
 
-/// Wall sign with the lift's name, Java only.
+/// Wall sign with the lift's name when signage is enabled.
 fn name_sign(editor: &mut WorldEditor, line: &Line, f: &Frame, a: f64, b: f64, y: i32) {
     let Some(name) = tag(&line.way.tags, "name") else {
         return;

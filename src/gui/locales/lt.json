@@ -667,7 +667,7 @@
   "meld_plan_tip": "Pasirinktai sričiai ir dabartiniams nustatymams parodo, kokius duomenis paleidimas skaito ir kiek jų talpyklose jau yra. Tik skaito diską.",
   "overture_tip": "Prideda pastatus, kurių trūksta OpenStreetMap, naudojant Overture Maps kontūrus. Labiausiai padeda kaimiškose vietovėse. Jie aptikti iš palydovinių vaizdų, todėl kai kurie gali būti klaidingi.",
   "models_3d_tip": "Prideda garsių orientyrų 3D modelius, pavyzdžiui, Eifelio bokšto, ir rekvizitą: automobilius, laivus, kranus, lėktuvus ir vėjo turbinas.",
-  "signage_tip": "Įskaitomi vaizdiniai ženklai. Pagrindiniai apima gatvių pavadinimus, kelio ženklus, stoteles ir reklamines lentas. Visi prideda parduotuvių pavadinimus, namų numerius ir perėjų ženklus. Tik Java.",
+  "signage_tip": "Įskaitomi vaizdiniai ženklai. Pagrindiniai apima gatvių pavadinimus, kelio ženklus, stoteles ir reklamines lentas. Visi prideda parduotuvių pavadinimus, namų numerius ir perėjų ženklus.",
   "winter_tip": "Dengia žemę, stogus ir medžius sniegu, užšaldo upes bei ežerus ir paverčia kiekvieną biomą sniegynu, todėl žaidime nuolat sninga. Keliai lieka švarūs.",
   "christmas_tip": "Kalėdinės mugės su mediniais nameliais, papuošta eglė, piramidės, žvakių arkos, prakartėlės ir lempučių girliandos ten, kur jas žymi OpenStreetMap, taip pat eglė pagrindinėje aikštėje ir lemputės virš senamiesčio gatvių ten, kur nepažymėta nieko. „Automatinis“ jas pastato nuo lapkričio 20 d. iki sausio 6 d., o „Įjungta“ ir „Išjungta“ galioja bet kurią dieną. Sniegas ant namelių atsiranda su „Žiema“.",
   "post_apocalyptic_tip": "Paverčia miestą griuvėsiais: iš dalies sugriuvę pastatai, išdužę langai, įtrūkę keliai su žole, nuolaužos, samanos ir vijokliai, visos šviesos išjungtos. Gerai dera su Zombių protrūkis.",

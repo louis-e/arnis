@@ -30,6 +30,7 @@ pub enum TrafficSign {
     NoEntry,
     PriorityRoad,
     Crossing,
+    PedestrianWarning,
     OneWay,
     NoParking,
     DeadEnd,

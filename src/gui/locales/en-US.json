@@ -667,7 +667,7 @@
   "meld_plan_tip": "Shows, for the selected area and the current settings, which data a run reads and how much of it the caches already hold. Only reads the disk.",
   "overture_tip": "Adds buildings that are missing from OpenStreetMap, using Overture Maps footprints. Helps most in rural areas. They are detected from satellite imagery, so a few may be wrong.",
   "models_3d_tip": "Adds 3D models of famous landmarks such as the Eiffel Tower, and props like cars, boats, cranes, planes and wind turbines.",
-  "signage_tip": "Readable image signs. Basic covers street names, traffic signs, transit stops and billboards. Full adds shop names, house numbers and crossing signs. Java only.",
+  "signage_tip": "Readable image signs. Basic covers street names, traffic signs, transit stops and billboards. Full adds shop names, house numbers and crossing signs.",
   "winter_tip": "Covers the ground, roofs and trees in snow, freezes rivers and lakes and makes every biome snowy, so it keeps snowing in game. Roads stay clear.",
   "christmas_tip": "Christmas markets with wooden huts, a decorated tree, pyramids, candle arches, cribs and string lights where OpenStreetMap maps them, plus a tree on the main square and lights over old-town streets where it maps none. Auto puts them up from 20 November to 6 January; On and Off decide for any date. Snow on the huts comes with Winter.",
   "post_apocalyptic_tip": "Turns the city into ruins: partly collapsed buildings, broken windows, cracked roads with grass, rubble, moss and vines, and every light off. Goes well with Zombie Outbreak.",

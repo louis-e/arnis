@@ -2,7 +2,7 @@
 //! here are chosen to match real signs.
 
 use super::draw::{colors::*, darker, Canvas, TILE};
-use super::font::{fit_text, Font, FontSize, TextLayout};
+use super::font::{fit_text, road_face, Font, FontSize, RoadSize, TextLayout};
 use super::region::{BladeStyle, SignRegion};
 use super::registry::{
     PisteColour, PisteMark, PisteSymbol, ShieldStyle, SpeedStyle, TextStyle, TrafficSign,
@@ -375,18 +375,39 @@ pub fn text_sign(canvas: &mut Canvas, style: TextStyle, text: &str) {
     }
 }
 
-/// Simplified walking figure used on the crossing sign.
-fn stick_figure(canvas: &mut Canvas, cx: i32, top: i32, h: i32, id: u8) {
-    let head_r = h / 9;
-    canvas.disc(cx, top + head_r, head_r, id);
-    let body_top = top + head_r * 2 + 1;
-    let hip = top + h * 55 / 100;
-    canvas.line(cx, body_top, cx, hip, 4, id);
-    canvas.line(cx, hip, cx - h / 5, top + h, 4, id);
-    canvas.line(cx, hip, cx + h / 6, top + h * 78 / 100, 4, id);
-    canvas.line(cx + h / 6, top + h * 78 / 100, cx + h / 8, top + h, 4, id);
-    canvas.line(cx, body_top + 4, cx - h / 5, top + h * 42 / 100, 4, id);
-    canvas.line(cx, body_top + 4, cx + h / 4, top + h * 36 / 100, 4, id);
+/// A pedestrian in mid-stride. Separate the arms from the torso and leave
+/// daylight between the legs so the silhouette survives at street distance.
+fn pedestrian(canvas: &mut Canvas, y: i32) {
+    canvas.disc(60, y + 6, 6, BLACK);
+    canvas.line(63, y + 20, 67, y + 34, 11, BLACK);
+    for &(x1, y1, x2, y2) in &[
+        (62, 18, 54, 28),
+        (54, 28, 46, 32),
+        (65, 18, 76, 24),
+        (76, 24, 78, 35),
+    ] {
+        canvas.line(x1, y + y1, x2, y + y2, 5, BLACK);
+    }
+    for &(x1, y1, x2, y2) in &[
+        (66, 34, 56, 43),
+        (56, 43, 51, 56),
+        (68, 34, 73, 46),
+        (73, 46, 82, 55),
+    ] {
+        canvas.line(x1, y + y1, x2, y + y2, 7, BLACK);
+    }
+}
+
+/// Centre the visible capitals and digits, excluding the font's descenders.
+fn legend(canvas: &mut Canvas, font: &Font, y: i32, text: &str, color: u8) {
+    font.draw_centered(
+        canvas,
+        64,
+        y - font.cap_top() - font.cap_height() / 2,
+        text,
+        color,
+        1,
+    );
 }
 
 fn arrow_right(canvas: &mut Canvas, x0: i32, x1: i32, cy: i32, shaft: i32, head: i32, id: u8) {
@@ -427,28 +448,52 @@ pub fn traffic_sign(canvas: &mut Canvas, sign: TrafficSign) {
     match sign {
         TrafficSign::Stop => {
             let rot = std::f32::consts::PI / 8.0;
-            canvas.regular_polygon(cx, cy, 60.0, 8, rot, WHITE);
-            canvas.regular_polygon(cx, cy, 55.0, 8, rot, RED);
-            Font::get(FontSize::S28).draw_centered(canvas, cx, cy - 16, "STOP", WHITE, 1);
+            canvas.regular_polygon(cx, cy, 65.0, 8, rot, DARK_RED);
+            canvas.regular_polygon(cx, cy, 63.0, 8, rot, WHITE);
+            canvas.regular_polygon(cx, cy, 58.0, 8, rot, RED);
+            legend(canvas, road_face(RoadSize::S40, "STOP"), cy, "STOP", WHITE);
         }
         TrafficSign::GiveWay => {
-            canvas.polygon(&[(6.0, 18.0), (122.0, 18.0), (64.0, 118.0)], RED);
-            canvas.polygon(&[(24.0, 28.0), (104.0, 28.0), (64.0, 98.0)], WHITE);
+            canvas.polygon(&[(1.0, 12.0), (127.0, 12.0), (64.0, 122.0)], WHITE);
+            canvas.polygon(&[(5.0, 14.0), (123.0, 14.0), (64.0, 118.0)], RED);
+            canvas.polygon(&[(27.0, 27.0), (101.0, 27.0), (64.0, 92.0)], WHITE);
         }
         TrafficSign::NoEntry => {
-            canvas.disc(cx, cy, 58, WHITE);
-            canvas.disc(cx, cy, 54, RED);
-            canvas.rounded_rect(24, cy - 10, 80, 20, 3, WHITE);
+            canvas.disc(cx, cy, 60, WHITE);
+            canvas.disc(cx, cy, 57, RED);
+            canvas.rounded_rect(19, cy - 11, 90, 22, 2, WHITE);
         }
         TrafficSign::PriorityRoad => {
-            canvas.regular_polygon(cx, cy, 60.0, 4, 0.0, WHITE);
-            canvas.regular_polygon(cx, cy, 50.0, 4, 0.0, YELLOW);
+            canvas.regular_polygon(cx, cy, 62.0, 4, 0.0, BLACK);
+            canvas.regular_polygon(cx, cy, 59.0, 4, 0.0, WHITE);
+            canvas.regular_polygon(cx, cy, 47.0, 4, 0.0, BLACK);
             canvas.regular_polygon(cx, cy, 44.0, 4, 0.0, YELLOW);
         }
         TrafficSign::Crossing => {
-            canvas.rounded_rect(12, 12, 104, 104, 6, BLUE);
-            canvas.polygon(&[(64.0, 20.0), (112.0, 108.0), (16.0, 108.0)], WHITE);
-            stick_figure(canvas, 66, 50, 54, BLACK);
+            canvas.rounded_rect(5, 5, 118, 118, 8, WHITE);
+            canvas.rounded_rect(9, 9, 110, 110, 5, BLUE);
+            canvas.polygon(&[(64.0, 15.0), (116.0, 111.0), (12.0, 111.0)], WHITE);
+            pedestrian(canvas, 39);
+            // The stripes spread towards the viewer.
+            for i in -2..=2 {
+                let x = 64.0 + i as f32 * 14.0;
+                let near = 64.0 + i as f32 * 17.0;
+                canvas.polygon(
+                    &[
+                        (x - 4.0, 101.0),
+                        (x + 4.0, 101.0),
+                        (near + 6.0, 108.0),
+                        (near - 6.0, 108.0),
+                    ],
+                    BLACK,
+                );
+            }
+        }
+        TrafficSign::PedestrianWarning => {
+            canvas.regular_polygon(cx, cy, 63.0, 4, 0.0, YELLOW);
+            canvas.regular_polygon(cx, cy, 59.0, 4, 0.0, BLACK);
+            canvas.regular_polygon(cx, cy, 54.0, 4, 0.0, YELLOW);
+            pedestrian(canvas, 32);
         }
         TrafficSign::OneWay => {
             canvas.rounded_rect(4, 40, 120, 48, 4, BLUE);
@@ -529,41 +574,36 @@ pub fn traffic_sign(canvas: &mut Canvas, sign: TrafficSign) {
 /// Speed limit sign: red-ringed disc, US "SPEED LIMIT" plate or Canadian "MAXIMUM" plate.
 pub fn speed_limit(canvas: &mut Canvas, value: u16, mph: bool, style: SpeedStyle) {
     let text = value.to_string();
-    if style != SpeedStyle::Disc {
-        // 4:5 like the real plates, wide enough for the legend at 18 px.
-        canvas.rounded_rect(18, 6, 92, 116, 3, WHITE);
-        canvas.stroke_rounded_rect(18, 6, 92, 116, 3, 3, BLACK);
-        let small = Font::get(FontSize::S12);
-        if style == SpeedStyle::CaPlate {
-            small.draw_centered(canvas, 64, 22, "MAXIMUM", BLACK, 1);
-        } else {
-            let legend = Font::get(FontSize::S18);
-            legend.draw_centered(canvas, 64, 12, "SPEED", BLACK, 1);
-            legend.draw_centered(canvas, 64, 34, "LIMIT", BLACK, 1);
-        }
-        let size = if text.len() > 2 {
-            FontSize::S28
-        } else {
-            FontSize::S44
-        };
-        let f = Font::get(size);
-        f.draw_centered(canvas, 64, 90 - f.line_height() / 2, &text, BLACK, 1);
-        if style == SpeedStyle::CaPlate {
-            small.draw_centered(canvas, 64, 108, "km/h", BLACK, 1);
-        }
+    let size = if text.len() > 2 {
+        RoadSize::S40
     } else {
-        canvas.disc(64, 64, 58, RED);
-        canvas.disc(64, 64, 46, WHITE);
-        let size = if text.len() > 2 {
-            FontSize::S28
-        } else {
-            FontSize::S44
-        };
-        let f = Font::get(size);
-        let y = if mph { 60 } else { 64 };
-        f.draw_centered(canvas, 64, y - f.line_height() / 2, &text, BLACK, 1);
-        if mph {
-            Font::get(FontSize::S12).draw_centered(canvas, 64, 88, "mph", BLACK, 1);
+        RoadSize::S56
+    };
+    let digits = road_face(size, &text);
+    let small = Font::get(FontSize::S12);
+    match style {
+        SpeedStyle::UsPlate | SpeedStyle::CaPlate => {
+            canvas.rounded_rect(14, 3, 100, 122, 8, WHITE);
+            canvas.stroke_rounded_rect(18, 7, 92, 114, 5, 3, BLACK);
+            if style == SpeedStyle::CaPlate {
+                legend(canvas, small, 24, "MAXIMUM", BLACK);
+                legend(canvas, digits, 64, &text, BLACK);
+                legend(canvas, small, 103, "km/h", BLACK);
+            } else {
+                let font = Font::get(FontSize::S18);
+                legend(canvas, font, 25, "SPEED", BLACK);
+                legend(canvas, font, 44, "LIMIT", BLACK);
+                legend(canvas, digits, 84, &text, BLACK);
+            }
+        }
+        SpeedStyle::Disc => {
+            canvas.disc(64, 64, 61, WHITE);
+            canvas.disc(64, 64, 58, RED);
+            canvas.disc(64, 64, 45, WHITE);
+            legend(canvas, digits, if mph { 58 } else { 64 }, &text, BLACK);
+            if mph {
+                legend(canvas, small, 88, "mph", BLACK);
+            }
         }
     }
 }
@@ -989,6 +1029,7 @@ mod tests {
             TrafficSign::NoEntry,
             TrafficSign::PriorityRoad,
             TrafficSign::Crossing,
+            TrafficSign::PedestrianWarning,
             TrafficSign::OneWay,
             TrafficSign::NoParking,
             TrafficSign::DeadEnd,

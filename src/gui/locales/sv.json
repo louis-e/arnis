@@ -667,7 +667,7 @@
   "meld_plan_tip": "Visar för det valda området och de nuvarande inställningarna vilka data en körning läser och hur mycket av dem som redan finns i cacharna. Läser bara disken.",
   "overture_tip": "Lägger till byggnader som saknas i OpenStreetMap med hjälp av Overture Maps byggnadsavtryck. Hjälper mest på landsbygden. De upptäcks från satellitbilder, så några kan vara felaktiga.",
   "models_3d_tip": "Lägger till 3D-modeller av kända landmärken, som Eiffeltornet, och föremål som bilar, båtar, kranar, flygplan och vindkraftverk.",
-  "signage_tip": "Läsbara bildskyltar. Grundläggande täcker gatunamn, trafikskyltar, hållplatser och reklamskyltar. Fullständig lägger till butiksnamn, husnummer och övergångsställesskyltar. Endast Java.",
+  "signage_tip": "Läsbara bildskyltar. Grundläggande täcker gatunamn, trafikskyltar, hållplatser och reklamskyltar. Fullständig lägger till butiksnamn, husnummer och övergångsställesskyltar.",
   "winter_tip": "Täcker marken, taken och träden med snö, fryser floder och sjöar och gör varje biom snöigt, så det fortsätter snöa i spelet. Vägarna hålls fria.",
   "christmas_tip": "Julmarknader med trästånd, en pyntad gran, julpyramider, adventsljusstakar, julkrubbor och ljusslingor där OpenStreetMap har dem kartlagda, och dessutom en gran på stora torget och ljus över gamla stans gator där inga finns kartlagda. Auto sätter upp dem från 20 november till 6 januari, medan På och Av gäller oavsett datum. Snö på stånden kommer med Vinter.",
   "post_apocalyptic_tip": "Förvandlar staden till ruiner: delvis kollapsade byggnader, krossade fönster, spruckna vägar med gräs, spillror, mossa och rankor, och allt ljus släckt. Passar bra ihop med Zombieutbrott.",
