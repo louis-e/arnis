@@ -2497,14 +2497,6 @@ pub fn generate_world_with_options(
             .any(|&[x0, z0, x1, z1]| x >= x0 && x <= x1 && z >= z0 && z <= z1)
     });
 
-    // Offline, a model the cache lacks stops the run here instead of after the build.
-    if crate::net::offline() {
-        let missing = crate::net::offline_misses();
-        if !missing.is_empty() {
-            let what: Vec<String> = missing.into_iter().map(|(what, _)| what).collect();
-            return Err(format!("Not in the cache yet: {}.", what.join(", ")));
-        }
-    }
     // The flag keeps this a bool test.
     let landmark_suppressed: &HashSet<(&'static str, u64)> = landmarks.suppressed();
     let has_landmarks = !landmark_suppressed.is_empty();
