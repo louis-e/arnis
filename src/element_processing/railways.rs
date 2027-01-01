@@ -3246,19 +3246,40 @@ mod tests {
     }
 
     #[test]
-    fn catenary_wire_stays_in_one_piece_along_a_diagonal_track() {
-        let xzbbox = XZBBox::rect_from_xz_lengths(200.0, 120.0).unwrap();
+    fn catenary_wire_of_a_mapped_line_up_a_slope_is_one_piece() {
+        let xzbbox = XZBBox::rect_from_xz_lengths(120.0, 100.0).unwrap();
         let mut editor = test_editor(&xzbbox);
-        let points: Vec<(i32, i32)> = (20..30).map(|i| (i, i)).collect();
-        let empty = CoordinateBitmap::new(&xzbbox);
-        generate_catenary(&mut editor, &points, &empty, &empty, &empty);
-        let y = editor.get_ground_level(20, 20) + CATENARY_WIRE_HEIGHT;
-        let wire = |x, z| editor.check_for_block_absolute(x, y, z, Some(&[CHAIN_X, CHAIN_Z]), None);
-        for i in 20..29 {
-            assert!(wire(i, i), "no wire at {i},{i}");
-            // Blocks that only share an edge leave a gap: one of the two corners joins them.
-            assert!(wire(i + 1, i) || wire(i, i + 1), "gap after {i},{i}");
+        // Ground rising one block in four along the line.
+        let heights = vec![(0..120).map(|x| (x / 4) as f32).collect(); 100];
+        let ground = crate::ground::Ground::new_elevation_test(heights, 120, 100);
+        editor.set_ground(std::sync::Arc::new(ground));
+        let mut way = straight_rail(&[("railway", "rail"), ("electrified", "contact_line")]);
+        way.nodes[1].z = 70;
+        run(&mut editor, &way, &CoordinateBitmap::new(&xzbbox));
+        // The wire cells over the line, without the masts beside it.
+        let points = build_smoothed_centerline(&way);
+        let mut all = Vec::new();
+        for &(x, z) in &points {
+            let chain = |&y: &i32| {
+                let links: &[Block] = &[CHAIN_X, CHAIN_Y, CHAIN_Z];
+                editor.check_for_block_absolute(x, y, z, Some(links), None)
+            };
+            all.extend((-10..60).filter(chain).map(|y| (x, y, z)));
         }
+        assert!(all.len() >= points.len(), "no wire");
+        let mut seen = vec![all[0]];
+        let mut next = 0;
+        while let Some(&(x, y, z)) = seen.get(next) {
+            next += 1;
+            for &(a, b, c) in &all {
+                if (a - x).abs() + (b - y).abs() + (c - z).abs() == 1 && !seen.contains(&(a, b, c))
+                {
+                    seen.push((a, b, c));
+                }
+            }
+        }
+        let n = all.len();
+        assert_eq!(seen.len(), n, "the wire is in pieces");
     }
 
     #[test]
