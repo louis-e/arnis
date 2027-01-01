@@ -1,12 +1,13 @@
 //! Shared color to block palette, matched via Oklab. Colors are curated
-//! from in-game texture samples; usage flags give 3D models the full palette
-//! while walls and roofs draw from filtered subsets.
+//! from in-game texture samples; usage flags give measured facades and painted
+//! structure a wide palette while walls and roofs draw from filtered subsets.
 
 use rand::RngExt;
 
 use crate::block_definitions::*;
 use crate::colors::{oklab_components, oklab_distance_lab, RGBTuple};
 
+/// The wide palette, for facades and paint.
 pub const USE_MODEL: u8 = 1;
 pub const USE_WALL: u8 = 2;
 pub const USE_ROOF: u8 = 4;
@@ -157,17 +158,6 @@ pub fn closest_of(choices: &[(RGBTuple, Block)], color: RGBTuple) -> Block {
         .map(|(c, b)| (oklab_distance_lab(target, oklab_components(c)), *b))
         .min_by(|a, b| a.0.total_cmp(&b.0))
         .map_or(STONE_BRICKS, |(_, b)| b)
-}
-
-/// Top-K perceptually-closest palette blocks (ascending Oklab distance).
-pub fn closest_blocks(color: RGBTuple, k: usize) -> Vec<Block> {
-    let target = oklab_components(&color);
-    let mut scored: Vec<(f32, Block)> = palette_lab()
-        .filter(|(_, _, flags)| flags & (USE_MODEL | USE_FACADE) != 0)
-        .map(|(c, b, _)| (oklab_distance_lab(target, *c), b))
-        .collect();
-    scored.sort_by(|a, b| a.0.total_cmp(&b.0));
-    scored.into_iter().take(k.max(1)).map(|(_, b)| b).collect()
 }
 
 /// Squared Oklab distance with lightness downweighted: a colour tag is
@@ -351,79 +341,12 @@ mod tests {
         assert!(PALETTE.len() >= 60);
     }
 
-    // The cached palette must pick exactly what converting both colours on every
-    // comparison picked.
     #[test]
-    fn cached_oklab_picks_what_per_call_conversion_picked() {
-        for r in (0..=255u8).step_by(5) {
-            for g in (0..=255u8).step_by(5) {
-                for b in (0..=255u8).step_by(5) {
-                    let c = (r, g, b);
-                    let want = PALETTE
-                        .iter()
-                        .filter(|(_, _, f)| f & (USE_MODEL | USE_FACADE) != 0)
-                        .min_by(|(x, _, _), (y, _, _)| {
-                            crate::colors::oklab_distance(&c, x)
-                                .total_cmp(&crate::colors::oklab_distance(&c, y))
-                        })
-                        .map(|(_, block, _)| *block)
-                        .unwrap();
-                    assert_eq!(closest_blocks(c, 1)[0].id(), want.id(), "{c:?}");
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn closest_block_brick_red() {
-        let block = closest_blocks((150, 40, 40), 1)[0];
-        let acceptable = [
-            RED_CONCRETE,
-            RED_WOOL,
-            RED_TERRACOTTA,
-            BRICK,
-            RED_NETHER_BRICKS,
-            NETHER_BRICK,
-        ];
-        assert!(
-            acceptable.iter().any(|b| b.id() == block.id()),
-            "got block id {}",
-            block.id()
-        );
-    }
-
-    #[test]
-    fn closest_block_iron_brown() {
-        let block = closest_blocks((139, 90, 60), 1)[0];
-        let bad = [WHITE_CONCRETE, QUARTZ_BLOCK, WHITE_WOOL, SNOW_BLOCK];
-        assert!(
-            !bad.iter().any(|b| b.id() == block.id()),
-            "iron-brown should not map to a white block, got {}",
-            block.id()
-        );
-    }
-
-    #[test]
-    fn closest_blocks_returns_k_red_variants_for_red_input() {
-        let blocks = closest_blocks((150, 40, 40), 4);
-        assert_eq!(blocks.len(), 4);
-        let acceptable_reds = [
-            RED_CONCRETE,
-            RED_WOOL,
-            RED_TERRACOTTA,
-            BRICK,
-            RED_NETHER_BRICKS,
-            NETHER_BRICK,
-            TERRACOTTA,
-            ORANGE_TERRACOTTA,
-            ORANGE_CONCRETE,
-        ];
-        for b in &blocks {
-            assert!(
-                acceptable_reds.iter().any(|r| r.id() == b.id()),
-                "got non-red block id {} in palette",
-                b.id()
-            );
+    fn the_cached_oklab_is_each_palette_colours_own() {
+        assert_eq!(palette_lab().count(), PALETTE.len());
+        for ((lab, block, flags), (colour, own, own_flags)) in palette_lab().zip(PALETTE) {
+            assert_eq!(*lab, oklab_components(colour));
+            assert_eq!((block.id(), flags), (own.id(), *own_flags));
         }
     }
 
