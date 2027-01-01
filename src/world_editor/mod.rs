@@ -41,6 +41,7 @@ pub(crate) use style::WorldStyle;
 use crate::block_definitions::*;
 use crate::coordinate_system::cartesian::{XZBBox, XZPoint};
 use crate::coordinate_system::geographic::LLBBox;
+use crate::element_processing::signage::ShopSign;
 use crate::ground::Ground;
 use crate::luanti_block_map::LuantiGame;
 use crate::progress::emit_gui_progress_update;
@@ -293,6 +294,12 @@ impl StandingTrunks {
     }
 }
 
+/// A tile's blocks and the signs that need the neighbouring tiles' frame reservations.
+pub(crate) struct TileOutput {
+    world: WorldToModify,
+    shop_signs: Vec<ShopSign>,
+}
+
 /// The main world editor struct for placing blocks and saving worlds.
 ///
 /// The lifetime `'a` is tied to the `XZBBox` reference, which defines
@@ -486,8 +493,8 @@ pub struct WorldEditor<'a> {
     /// Strict (non-halo) bounds of a tile editor: min_x, min_z, max_x, max_z inclusive.
     /// None for the main editor, which owns everything.
     strict_bounds: Option<(i32, i32, i32, i32)>,
-    /// Cells holding a decal frame. Frames are entities, so `set_block` reads them as empty.
-    frame_cells: FnvHashMap<(i32, i32, i32), u8>,
+    /// In tile mode, the merge thread hangs whole shop names in tile order.
+    shop_signs: Vec<ShopSign>,
     /// Trunk slots a schematic tree already stands in.
     tree_slots: FnvHashSet<(i32, i32)>,
     /// Cells before a door, which a tree planted after the building keeps its trunk off.
@@ -608,7 +615,7 @@ impl<'a> WorldEditor<'a> {
             crossings: None,
             car_network: None,
             strict_bounds: None,
-            frame_cells: FnvHashMap::default(),
+            shop_signs: Vec::new(),
             tree_slots: FnvHashSet::default(),
             door_ways: FnvHashSet::default(),
             fixed_steps: FnvHashSet::default(),
@@ -725,7 +732,7 @@ impl<'a> WorldEditor<'a> {
             crossings: None,
             car_network: None,
             strict_bounds: None,
-            frame_cells: FnvHashMap::default(),
+            shop_signs: Vec::new(),
             tree_slots: FnvHashSet::default(),
             door_ways: FnvHashSet::default(),
             fixed_steps: FnvHashSet::default(),
@@ -842,7 +849,7 @@ impl<'a> WorldEditor<'a> {
             crossings: None,
             car_network: None,
             strict_bounds: None,
-            frame_cells: FnvHashMap::default(),
+            shop_signs: Vec::new(),
             tree_slots: FnvHashSet::default(),
             door_ways: FnvHashSet::default(),
             fixed_steps: FnvHashSet::default(),
@@ -2037,18 +2044,34 @@ impl<'a> WorldEditor<'a> {
         self.cell_is_open(x, abs_y, z)
     }
 
+    pub(crate) fn place_shop_sign(&mut self, sign: ShopSign) {
+        if self.strict_bounds.is_some() && sign.near_tile_edge(self) {
+            self.shop_signs.push(sign);
+        } else {
+            sign.place(self);
+        }
+    }
+
+    fn frame_faces(&self, x: i32, y: i32, z: i32) -> u8 {
+        self.world
+            .get_region(x >> 9, z >> 9)
+            .and_then(|r| r.frame_cells.get(&(x, y, z)))
+            .copied()
+            .unwrap_or(0)
+    }
+
     /// True if a decal frame already hangs here.
     pub fn cell_has_frame(&self, x: i32, abs_y: i32, z: i32) -> bool {
-        !self.frame_cells.is_empty() && self.frame_cells.contains_key(&(x, abs_y, z))
+        self.frame_faces(x, abs_y, z) != 0
     }
 
     /// Two Java frames can meet in the same cell on different faces. On
     /// Bedrock a frame occupies a whole block, regardless of its facing.
     fn frame_slot_free(&self, x: i32, y: i32, z: i32, facing: i8) -> bool {
+        let faces = self.frame_faces(x, y, z);
         (0..=5).contains(&facing)
-            && self.frame_cells.get(&(x, y, z)).is_none_or(|faces| {
-                self.format != WorldFormat::BedrockMcWorld && faces & (1 << facing) == 0
-            })
+            && (faces == 0
+                || (self.format != WorldFormat::BedrockMcWorld && faces & (1 << facing) == 0))
     }
 
     /// Whether Java entities (item frame decals, facade panels) are written.
@@ -2131,7 +2154,8 @@ impl<'a> WorldEditor<'a> {
             "minecraft:item_frame"
         };
         self.add_entity(id, fx, rel_y, fz, Some(extra));
-        *self.frame_cells.entry((fx, fy, fz)).or_default() |= 1 << facing;
+        let region = self.world.get_or_create_region(fx >> 9, fz >> 9);
+        *region.frame_cells.entry((fx, fy, fz)).or_default() |= 1 << facing;
         true
     }
 
@@ -2489,8 +2513,14 @@ impl<'a> WorldEditor<'a> {
         self.format
     }
 
-    /// Consume the WorldEditor and return the underlying WorldToModify.
-    /// Used for tile-based parallel processing where tile results need to be merged.
+    pub(crate) fn into_tile(self) -> TileOutput {
+        TileOutput {
+            world: self.world,
+            shop_signs: self.shop_signs,
+        }
+    }
+
+    #[cfg(test)]
     pub(crate) fn into_world(self) -> WorldToModify {
         self.world
     }
@@ -2580,16 +2610,21 @@ impl<'a> WorldEditor<'a> {
     /// Merge another WorldToModify into this editor's world with authoritative bounds.
     /// Blocks within the authoritative region always overwrite; blocks outside only
     /// write if the target position is currently AIR (empty).
-    pub(crate) fn merge_world(
+    pub(crate) fn merge_tile(
         &mut self,
-        other: WorldToModify,
+        tile: TileOutput,
         auth_min_x: i32,
         auth_min_z: i32,
         auth_max_x: i32,
         auth_max_z: i32,
     ) {
         self.world
-            .merge(other, auth_min_x, auth_min_z, auth_max_x, auth_max_z);
+            .merge(tile.world, auth_min_x, auth_min_z, auth_max_x, auth_max_z);
+        // Workers cannot see each other's frames. Check each whole panel
+        // against the merged reservations before this region can be flushed.
+        for sign in tile.shop_signs {
+            sign.place(self);
+        }
     }
 
     pub fn set_geo_extent(&mut self, area: &XZBBox) {
@@ -3550,7 +3585,8 @@ impl<'a> WorldEditor<'a> {
         facing: i8,
         lines: &[&str],
     ) -> bool {
-        if self.format.is_sandbox()
+        if !self.signage_enabled()
+            || self.format.is_sandbox()
             || !(2..=5).contains(&facing)
             || !self.sign_face_fits(bx, abs_y, bz, facing)
         {
@@ -5078,6 +5114,10 @@ mod eviction_guard_tests {
         let llbbox = LLBBox::new(54.6, 9.9, 54.61, 9.91).unwrap();
         let mut editor = WorldEditor::new(std::env::temp_dir(), &xzbbox, llbbox);
         editor.set_block_absolute(SMOOTH_STONE, 10, 5, 10, None, None);
+        assert!(!editor.place_wall_sign(10, 5, 10, 2, &["x"]));
+        editor.set_signage(Arc::new(
+            crate::element_processing::signage::SignageContext::with_keys(Vec::new()),
+        ));
         for facing in [0i8, 1] {
             assert!(!editor.place_wall_sign(10, 5, 10, facing, &["x"]));
         }

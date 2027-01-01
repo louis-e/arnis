@@ -3125,7 +3125,7 @@ pub fn generate_world_with_options(
 
             (
                 tile_idx,
-                tile_editor.into_world(),
+                tile_editor.into_tile(),
                 tile_rail_tunnel_points,
                 tile_road_work,
                 tile_road_overrides,
@@ -3196,13 +3196,6 @@ pub fn generate_world_with_options(
                     {
                         let merge_start = std::time::Instant::now();
                         let shaped_before = water_steps_dur;
-                        editor.merge_world(
-                            tile_world,
-                            tiles[tile_idx].min_x,
-                            tiles[tile_idx].min_z,
-                            tiles[tile_idx].max_x - 1,
-                            tiles[tile_idx].max_z - 1,
-                        );
                         // Under eviction only the deferred placements' and spawn's regions keep
                         // theirs; the rest are evicted, and this caps the extra resident RAM. A
                         // styled run keeps them all and drops each region's once it is flushed.
@@ -3215,6 +3208,14 @@ pub fn generate_world_with_options(
                                 tiles[tile_idx].max_z - 1,
                             ),
                             (eviction_active && !keep_roads).then_some(&road_regions),
+                        );
+                        // Signs at the tile edge check their height above the road.
+                        editor.merge_tile(
+                            tile_world,
+                            tiles[tile_idx].min_x,
+                            tiles[tile_idx].min_z,
+                            tiles[tile_idx].max_x - 1,
+                            tiles[tile_idx].max_z - 1,
                         );
                         editor.merge_transparent_to_snow(tile_transparent_to_snow);
 

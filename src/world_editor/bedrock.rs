@@ -1146,16 +1146,12 @@ impl BedrockWriter {
         // Frames are blocks. Preserve walls and other solid blocks, even when
         // another element was placed after the sign.
         let (bottom, top) = self.section_span();
-        let mut frame_cells = std::collections::HashSet::new();
         // Only frames are written here, so an entity that does not read back is passed over.
-        let entities: Vec<_> = chunk
+        let mut frames: Vec<_> = chunk
             .entities
             .iter()
             .filter_map(|e| e.decode().ok())
-            .collect();
-        let frames: Vec<_> = entities
-            .iter()
-            .filter_map(bedrock_entities::item_frame)
+            .filter_map(|e| bedrock_entities::item_frame(&e))
             .filter(|((x, y, z), _, _)| {
                 x >> 4 == abs_chunk_x
                     && z >> 4 == abs_chunk_z
@@ -1163,9 +1159,20 @@ impl BedrockWriter {
                     && chunk
                         .get_block((x & 15) as u8, *y, (z & 15) as u8)
                         .is_none_or(|b| b == AIR || super::is_passable_cover(b.name()))
-                    && frame_cells.insert((*x, *y, *z))
             })
             .collect();
+        // The spawn display is added last. Give it first claim on its cell
+        // without changing the order of the other frames or saving a losing map.
+        if let Some(id) = self.branding_map_id {
+            if let Some(i) = frames
+                .iter()
+                .position(|(_, _, frame)| bedrock_entities::frame_map_id(frame) == Some(id))
+            {
+                frames[..=i].rotate_right(1);
+            }
+        }
+        let mut frame_cells = std::collections::HashSet::new();
+        frames.retain(|(pos, _, _)| frame_cells.insert(*pos));
         let mut overrides: StdHashMap<i8, StdHashMap<usize, BedrockBlock>> = StdHashMap::new();
         for ((x, y, z), block, entity) in &frames {
             if let Some(id) = bedrock_entities::frame_map_id(entity) {
@@ -3221,6 +3228,50 @@ mod tests {
             item_counts.contains(&0) && item_counts.contains(&1),
             "{item_counts:?}"
         );
+    }
+
+    #[test]
+    fn spawn_branding_wins_a_frame_cell_in_either_order() {
+        use super::super::{WorldEditor, WorldFormat};
+        use nbtx::Value as V;
+        let area = XZBBox::rect_from_min_max(0, 0, 31, 31).unwrap();
+        let mut editor = WorldEditor::new_with_format_and_name(
+            PathBuf::new(),
+            &area,
+            LLBBox::new(54.6, 9.9, 54.61, 9.91).unwrap(),
+            WorldFormat::BedrockMcWorld,
+            None,
+            None,
+            false,
+        );
+        assert!(editor.place_map_decal_ex(5, 2, 8, 2, 101, 0, false, true));
+        editor.place_branding_map_only(5, 5, 100);
+        let writer = test_writer(PathBuf::new()).with_branding_map(editor.branding_map_id);
+        let chunk = editor
+            .world
+            .get_or_create_region(0, 0)
+            .get_or_create_chunk(0, 0);
+        assert_eq!(chunk.entities.len(), 2);
+        for _ in 0..2 {
+            let mut used = BTreeSet::new();
+            let records: StdHashMap<_, _> = writer
+                .encode_chunk_records(0, 0, chunk, &mut used)
+                .unwrap()
+                .into_iter()
+                .collect();
+            assert_eq!(used, BTreeSet::from([100]));
+            let entities =
+                compounds(&records[&build_chunk_key_bytes((0, 0), KeyTypeTag::BlockEntity, None)]);
+            assert_eq!(entities.len(), 1);
+            let V::Compound(item) = &entities[0]["Item"] else {
+                panic!("missing map")
+            };
+            let V::Compound(tag) = &item["tag"] else {
+                panic!("missing map tag")
+            };
+            assert_eq!(tag["map_uuid"], V::Long(100));
+            chunk.entities.reverse();
+        }
     }
 
     #[test]

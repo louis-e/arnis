@@ -1986,6 +1986,9 @@ impl ChunkGrid {
 #[derive(Default)]
 pub(crate) struct RegionToModify {
     pub chunks: ChunkGrid,
+    /// Face bits by frame cell. Kept with the region so tile merges carry
+    /// the reservations and streaming a finished region releases them.
+    pub frame_cells: FnvHashMap<(i32, i32, i32), u8>,
 }
 
 impl RegionToModify {
@@ -2625,7 +2628,17 @@ impl WorldToModify {
                 touched.push(region);
             }
         }
-        for ((region_x, region_z), other_region) in other_regions {
+        for ((region_x, region_z), mut other_region) in other_regions {
+            if !other_region.frame_cells.is_empty() {
+                let region = self.get_or_create_region(region_x, region_z);
+                if region.frame_cells.is_empty() {
+                    region.frame_cells = std::mem::take(&mut other_region.frame_cells);
+                } else {
+                    for (cell, faces) in other_region.frame_cells.drain() {
+                        *region.frame_cells.entry(cell).or_default() |= faces;
+                    }
+                }
+            }
             // Region block-coordinate bounds (32 chunks × 16 blocks = 512 per side)
             let r_min_x = region_x << 9;
             let r_max_x = r_min_x + 511;

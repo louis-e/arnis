@@ -1062,7 +1062,7 @@ pub fn build_context(
     // Use the same country as the gantries and driving side. The coarse
     // rectangles alone put Alaska in Canada and parts of Mexico in the US.
     let region = match guide_style.country() {
-        Some("US") => SignRegion::NorthAmerica,
+        Some("US" | "PR") => SignRegion::NorthAmerica,
         Some("CA") => SignRegion::Canada,
         Some("GB" | "IE") => SignRegion::UkIreland,
         Some("AU" | "NZ") => SignRegion::Oceania,
@@ -1454,16 +1454,42 @@ fn split_lines(text: &str, max_len: usize, max_lines: usize) -> Vec<String> {
     lines
 }
 
-/// Name plate on the anchor block, retried one row up when the cell in front is taken.
-fn place_facade_sign(
-    editor: &mut WorldEditor,
-    ax: i32,
+/// A shop on a building or a POI inside it. Tile workers find the wall,
+/// but the wall and its neighbours can receive signs from different tiles.
+pub(crate) struct ShopSign {
+    x: i32,
     y: i32,
-    az: i32,
+    z: i32,
     facing: i8,
-    name: &NameSign,
-) -> bool {
-    (0..2).any(|dy| place_name_sign(editor, ax, y + dy, az, facing, name))
+    name: NameSign,
+}
+
+impl ShopSign {
+    /// A fascia is at most four columns wide. Its furthest candidate
+    /// face is two blocks out from the wall plus one for the frame.
+    pub(crate) fn near_tile_edge(&self, editor: &WorldEditor) -> bool {
+        let reach = crate::tile::TILE_EDITOR_HALO + 3;
+        !editor.owns(self.x - reach, self.z - reach) || !editor.owns(self.x + reach, self.z + reach)
+    }
+
+    pub(crate) fn place(self, editor: &mut WorldEditor) {
+        let Self {
+            x,
+            y,
+            z,
+            facing,
+            name,
+        } = self;
+        // Try the row above if another sign already occupies this one.
+        for row in [y, y + 1] {
+            if place_name_sign(editor, x, row, z, facing, &name) {
+                if let Some(ctx) = editor.signage() {
+                    ctx.note("shop name plates", x, row, z);
+                }
+                break;
+            }
+        }
+    }
 }
 
 /// Viewer's right for a wall facing.
@@ -1505,10 +1531,14 @@ pub fn generate_building_signage(
     let facing = WorldEditor::facing_for_normal(anchor.normal.0, anchor.normal.1);
     let (rx, rz) = right_dir(facing);
 
-    if let Some(name) = &name {
-        if place_facade_sign(editor, anchor.x, anchor.fascia_y, anchor.z, facing, name) {
-            ctx.note("shop name plates", anchor.x, anchor.fascia_y, anchor.z);
-        }
+    if let Some(name) = name {
+        editor.place_shop_sign(ShopSign {
+            x: anchor.x,
+            y: anchor.fascia_y,
+            z: anchor.z,
+            facing,
+            name,
+        });
     }
     if let Some(key) = &number {
         // Beside the door at door height, never on it; the plate is one tile wide.
@@ -1658,9 +1688,13 @@ pub fn generate_poi_signage(
     {
         // Terrain at the wall, not at the node, so a sloped site does not skew the row.
         let row = editor.get_absolute_y(hx, 0, hz) + 3;
-        if place_facade_sign(editor, hx, row, hz, facing, &name) {
-            ctx.note("shop name plates", hx, row, hz);
-        }
+        editor.place_shop_sign(ShopSign {
+            x: hx,
+            y: row,
+            z: hz,
+            facing,
+            name,
+        });
     }
 }
 
@@ -2731,6 +2765,41 @@ mod tests {
     }
 
     #[test]
+    fn puerto_rico_uses_us_signs_and_respects_explicit_units() {
+        use clap::Parser as _;
+        let args = Args::parse_from(["arnis", "--bbox", "18.46,-66.12,18.47,-66.11"]);
+        let area = LLBBox::new(18.46, -66.12, 18.47, -66.11).unwrap();
+        let style = crate::element_processing::guide_signs::Style::at(18.465, -66.115);
+        assert_eq!(style.country(), Some("PR"));
+        let bounds = XZBBox::rect_from_xz_lengths(64.0, 64.0).unwrap();
+        let ctx = build_context(&[], &args, area, 1, SignRegion::Europe, style, &bounds).unwrap();
+        assert_eq!(ctx.region, SignRegion::NorthAmerica);
+        let speed = |raw| {
+            highway_way_signs(
+                &tags(&[("highway", "primary"), ("maxspeed", raw)]),
+                ctx.region,
+            )
+            .speed
+        };
+        assert_eq!(
+            speed("35"),
+            Some(DecalKey::SpeedLimit {
+                value: 35,
+                mph: true,
+                style: SpeedStyle::UsPlate,
+            })
+        );
+        assert_eq!(
+            speed("50 km/h"),
+            Some(DecalKey::SpeedLimit {
+                value: 50,
+                mph: false,
+                style: SpeedStyle::Disc,
+            })
+        );
+    }
+
+    #[test]
     fn maxspeed_parsing() {
         let eu = SignRegion::Germanic;
         assert_eq!(
@@ -2893,6 +2962,112 @@ mod tests {
                     editor.check_for_block(x, 1, 20, Some(&[OAK_FENCE])),
                     !both_blocked
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn platform_names_in_both_scripts_follow_the_signage_setting() {
+        let area = XZBBox::rect_from_xz_lengths(40.0, 40.0).unwrap();
+        for format in [WorldFormat::JavaAnvil, WorldFormat::BedrockMcWorld] {
+            let mut editor = signage_editor(&area, format);
+            for x in 18..=22 {
+                editor.set_block_absolute(STONE, x, 4, 20, None, None);
+            }
+            assert!(!place_platform_name(&mut editor, 20, 4, 20, 2, "Central"));
+            assert!(!place_platform_name(&mut editor, 20, 4, 20, 3, "東京駅"));
+            assert!(editor.cell_open_at(20, 4, 21));
+            assert!(editor.item_frames().is_empty());
+
+            let key = DecalKey::text(TextStyle::StationBoard, "Central", 3);
+            editor.set_signage(std::sync::Arc::new(test_ctx(vec![key])));
+            assert!(place_platform_name(&mut editor, 20, 4, 20, 2, "Central"));
+            assert!(place_platform_name(&mut editor, 20, 4, 20, 3, "東京駅"));
+            assert_eq!(editor.item_frames().len(), 3);
+            assert_eq!(editor.get_block_absolute(20, 4, 21), Some(SPRUCE_WALL_SIGN));
+        }
+    }
+
+    fn signage_editor(area: &XZBBox, format: WorldFormat) -> WorldEditor<'_> {
+        WorldEditor::new_with_format_and_name(
+            Default::default(),
+            area,
+            LLBBox::new(54.6, 9.9, 54.61, 9.91).unwrap(),
+            format,
+            None,
+            None,
+            false,
+        )
+    }
+
+    #[test]
+    fn a_merged_frame_keeps_its_face_reserved_at_a_tile_edge() {
+        let area = XZBBox::rect_from_min_max(-32, 0, 31, 63).unwrap();
+        for format in [WorldFormat::JavaAnvil, WorldFormat::BedrockMcWorld] {
+            let mut main = signage_editor(&area, format);
+            let mut tile = signage_editor(&area, format);
+            tile.set_strict_bounds(0, 0, 511, 511);
+            // A west-facing frame hangs at x=-1 in the neighbouring region.
+            assert!(tile.place_map_decal_ex(0, 4, 20, 4, 10, 0, false, true));
+            main.merge_tile(tile.into_tile(), 0, 0, 511, 511);
+            assert!(main.cell_has_frame(-1, 4, 20));
+            assert!(!main.place_map_decal_ex(0, 4, 20, 4, 11, 0, false, true));
+            assert_eq!(
+                main.place_map_decal_ex(-2, 4, 20, 5, 12, 0, false, true),
+                format == WorldFormat::JavaAnvil
+            );
+        }
+    }
+
+    #[test]
+    fn overlapping_shop_names_across_tiles_are_never_cut_in_half() {
+        use crate::element_processing::building_test_support::rect_way;
+        let area = XZBBox::rect_from_min_max(480, 0, 543, 63).unwrap();
+        let shops = [(511, "Bakery"), (512, "Optician")];
+        let keys = shops.map(|(_, name)| DecalKey::text(TextStyle::Fascia, name, 2));
+        for format in [WorldFormat::JavaAnvil, WorldFormat::BedrockMcWorld] {
+            for (order, top) in [([0, 1], 4), ([1, 0], 4), ([0, 1], 5), ([1, 0], 5)] {
+                let mut ctx = test_ctx(keys.to_vec());
+                ctx.level = SignageLevel::Full;
+                let ctx = std::sync::Arc::new(ctx);
+                let mut main = signage_editor(&area, format);
+                main.set_signage(ctx.clone());
+                for i in order {
+                    let (x, name) = shops[i];
+                    let start = (x >> 9) << 9;
+                    let mut tile = signage_editor(&area, format);
+                    tile.set_strict_bounds(start, 0, start + 511, 511);
+                    tile.set_signage(ctx.clone());
+                    // The plates share x=511. A second row sometimes fits.
+                    for y in 4..=top {
+                        for column in 510..=512 {
+                            tile.set_block_absolute(STONE, column, y, 20, None, None);
+                        }
+                    }
+                    let way = rect_way(
+                        i as u64,
+                        x,
+                        20,
+                        x + 3,
+                        25,
+                        &[("shop", "yes"), ("name", name)],
+                    );
+                    let anchor = FacadeAnchor {
+                        x,
+                        z: 20,
+                        normal: (0, -1),
+                        fascia_y: 4,
+                        number_y: 2,
+                        door: None,
+                    };
+                    generate_building_signage(&mut tile, &way, Some(anchor));
+                    main.merge_tile(tile.into_tile(), start, 0, start + 511, 511);
+                }
+                assert_eq!(placed_tiles(&main, &ctx, &keys[order[0]]).len(), 2);
+                let second = placed_tiles(&main, &ctx, &keys[order[1]]);
+                assert_eq!(second.len(), if top == 5 { 2 } else { 0 });
+                assert!(second.iter().all(|&(_, _, y, _)| y == 5));
+                assert_eq!(main.item_frames().len(), 2 + second.len());
             }
         }
     }
