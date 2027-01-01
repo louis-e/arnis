@@ -69,6 +69,94 @@ pub(crate) fn try_place_connected(
     true
 }
 
+fn is_wall(block: Block) -> bool {
+    block.name().ends_with("_wall")
+}
+
+const ARM_KEYS: [&str; 4] = ["north", "south", "east", "west"];
+
+/// Read the arms actually drawn, including run ends tied into solid masonry.
+fn arms(props: &Value) -> Option<([bool; 4], [bool; 4])> {
+    let Value::Compound(map) = props else {
+        return None;
+    };
+    let mut joined = [false; 4];
+    let mut tall = [false; 4];
+    for (i, key) in ARM_KEYS.iter().enumerate() {
+        let Value::String(value) = map.get(*key)? else {
+            return None;
+        };
+        joined[i] = matches!(value.as_str(), "low" | "tall");
+        tall[i] = value == "tall";
+    }
+    Some((joined, tall))
+}
+
+/// Only raise existing low arms. Rejoining a nearby wall from scratch can erase a
+/// deliberate connection, e.g. a pilaster against a facade under a raised barrier.
+pub(crate) fn raise_covered_arms(
+    editor: &mut WorldEditor,
+    x: i32,
+    y: i32,
+    z: i32,
+    cover: [bool; 4],
+) {
+    let Some(wall) = editor.get_block_absolute(x, y, z).filter(|&b| is_wall(b)) else {
+        return;
+    };
+    let Some(props) = editor.shared_block_properties_absolute(x, y, z) else {
+        return;
+    };
+    let Some((sides, tall)) = arms(&props) else {
+        return;
+    };
+    let raised = std::array::from_fn(|i| tall[i] || (sides[i] && cover[i]));
+    if raised == tall {
+        return;
+    }
+    // Only the ordinary run states are ours to rewrite. Leave custom posts and
+    // waterlogged or otherwise authored states intact.
+    let ordinary = wall_state(wall, sides, tall);
+    if !ordinary
+        .properties
+        .is_some_and(|p| Arc::ptr_eq(&p, &props) || p == props)
+    {
+        return;
+    }
+    editor.set_block_with_properties_absolute(
+        wall_state(wall, sides, raised),
+        x,
+        y,
+        z,
+        Some(&[wall]),
+        None,
+    );
+}
+
+/// An upper course may already be in place when the lower run gains another arm.
+fn covered_sides(editor: &WorldEditor, x: i32, y: i32, z: i32) -> [bool; 4] {
+    let Some(above) = editor.get_block_absolute(x, y + 1, z) else {
+        return [false; 4];
+    };
+    if is_wall(above) {
+        return editor
+            .shared_block_properties_absolute(x, y + 1, z)
+            .and_then(|state| arms(&state))
+            .map_or([false; 4], |(sides, _)| sides);
+    }
+    if above.name().ends_with("_slab") {
+        let state = editor.shared_block_properties_absolute(x, y + 1, z);
+        let top = match state.as_deref() {
+            Some(Value::Compound(map)) => {
+                matches!(map.get("type"), Some(Value::String(t)) if t=="top")
+            }
+            _ => matches!(above, OAK_SLAB_TOP | QUARTZ_SLAB_TOP),
+        };
+        return [!top; 4];
+    }
+    [whole_block(above); 4]
+}
+
 /// Places a closed fence gate (into an empty cell) in a run along x, or else along z,
 /// and joins the walls or fences on either side to it.
 pub(crate) fn place_gate(
@@ -221,7 +309,18 @@ fn refresh(editor: &mut WorldEditor, block: Block, x: i32, y: i32, z: i32) {
             .is_some_and(|b| joins(block, b))
     });
     let sides = tie_run_ends(editor, x, y, z, sides);
-    editor.set_block_with_properties_absolute(joined(block, sides), x, y, z, Some(&[block]), None);
+    let wall = is_wall(block);
+    let state = if wall {
+        wall_state(block, sides, covered_sides(editor, x, y, z))
+    } else {
+        joined(block, sides)
+    };
+    if editor.try_set_block_with_properties_absolute(state, x, y, z, Some(&[block]), None)
+        && wall
+        && sides.contains(&true)
+    {
+        raise_covered_arms(editor, x, y - 1, z, sides);
+    }
 }
 
 /// A wall, fence, bar or pane joined on the given north, south, east and west sides.
@@ -295,31 +394,42 @@ pub(crate) fn connected_wall(
     east: bool,
     west: bool,
 ) -> BlockWithProperties {
-    static STATES: SideStates = [const { OnceLock::new() }; 16];
-    wall_state(block, &STATES, [north, south, east, west], "low")
+    wall_state(block, [north, south, east, west], [false; 4])
 }
 
 /// A stack of wall blocks joined at full height to the wall behind it.
 pub(crate) fn pilaster(block: Block, outward: (i32, i32)) -> BlockWithProperties {
-    static STATES: SideStates = [const { OnceLock::new() }; 16];
     let (x, z) = outward;
-    wall_state(block, &STATES, [z > 0, z < 0, x < 0, x > 0], "tall")
+    wall_state(block, [z > 0, z < 0, x < 0, x > 0], [true; 4])
 }
 
-fn wall_state(
-    block: Block,
-    states: &SideStates,
-    [north, south, east, west]: [bool; 4],
-    arm: &str,
-) -> BlockWithProperties {
-    let side = |v: bool| Value::String(if v { arm } else { "none" }.to_string());
-    let straight = (north && south && !east && !west) || (east && west && !north && !south);
-    with_state(block, states, [north, south, east, west], || {
+fn wall_state(block: Block, sides: [bool; 4], cover: [bool; 4]) -> BlockWithProperties {
+    // Share mixed low/tall runs just like fences. Only 3^4 combinations can occur.
+    static STATES: [SideStates; 16] = [const { [const { OnceLock::new() }; 16] }; 16];
+    let tall = std::array::from_fn::<_, 4, _>(|i| sides[i] && cover[i]);
+    let mask = tall.iter().fold(0, |m, &v| (m << 1) | usize::from(v));
+    with_state(block, &STATES[mask], sides, || {
+        let side = |i: usize| {
+            Value::String(
+                if tall[i] {
+                    "tall"
+                } else if sides[i] {
+                    "low"
+                } else {
+                    "none"
+                }
+                .to_string(),
+            )
+        };
+        let straight = matches!(
+            sides,
+            [true, true, false, false] | [false, false, true, true]
+        );
         [
-            ("north", side(north)),
-            ("south", side(south)),
-            ("east", side(east)),
-            ("west", side(west)),
+            ("north", side(0)),
+            ("south", side(1)),
+            ("east", side(2)),
+            ("west", side(3)),
             ("up", flag(!straight)),
             ("waterlogged", flag(false)),
         ]
@@ -438,6 +548,62 @@ mod tests {
         );
         assert_eq!(end["west"], "none");
         assert_eq!(end["up"], "true");
+    }
+
+    #[test]
+    fn courses_of_a_wall_leave_no_slit_between_them() {
+        let xzbbox = XZBBox::rect_from_xz_lengths(20.0, 20.0).unwrap();
+        let llbbox = LLBBox::new(54.6, 9.9, 54.61, 9.91).unwrap();
+        let mut editor = WorldEditor::new(PathBuf::from("/dev/null/unused"), &xzbbox, llbbox);
+        for x in 5..=8 {
+            for y in 3..=4 {
+                place_connected(&mut editor, STONE_BRICK_WALL, x, y, 5);
+            }
+        }
+        place_connected(&mut editor, STONE_BRICK_WALL, 9, 3, 5);
+        // The course under another one reaches its full height where they run on.
+        let low = props_of(&editor, 6, 3, 5);
+        assert_eq!((&*low["east"], &*low["west"]), ("tall", "tall"));
+        assert_eq!(low["north"], "none");
+        // The top course, and a side nothing stands over, stay low.
+        assert_eq!(props_of(&editor, 6, 4, 5)["east"], "low");
+        assert_eq!(props_of(&editor, 9, 3, 5)["west"], "low");
+    }
+
+    #[test]
+    fn masonry_ends_and_caps_cover_only_the_arms_they_touch() {
+        let bounds = XZBBox::rect_from_xz_lengths(20., 20.).unwrap();
+        for order in [[3, 4], [4, 3]] {
+            let mut ed = crate::element_processing::building_test_support::test_editor(&bounds);
+            ed.set_block_absolute(STONE_BRICK_SLAB, 6, 5, 5, None, None);
+            ed.set_block_absolute(OAK_SLAB_TOP, 7, 5, 5, None, None);
+            for y in order {
+                ed.set_block_absolute(STONE, 9, y, 5, None, None);
+                for x in 5..=8 {
+                    place_connected(&mut ed, STONE_BRICK_WALL, x, y, 5);
+                }
+            }
+            assert_eq!(props_of(&ed, 8, 3, 5)["east"], "tall");
+            assert_eq!(props_of(&ed, 8, 4, 5)["east"], "low");
+            assert_eq!(props_of(&ed, 6, 4, 5)["west"], "tall");
+            assert_eq!(props_of(&ed, 7, 4, 5)["west"], "low");
+            place_connected(&mut ed, STONE_BRICK_WALL, 6, 3, 6);
+            let junction = props_of(&ed, 6, 3, 5);
+            assert_eq!(junction["west"], "tall");
+            assert_eq!(junction["south"], "low");
+        }
+    }
+
+    #[test]
+    fn raising_a_barrier_beside_a_pilaster_preserves_its_back_arm() {
+        let bounds = XZBBox::rect_from_xz_lengths(20., 20.).unwrap();
+        let mut ed = crate::element_processing::building_test_support::test_editor(&bounds);
+        ed.set_block_absolute(STONE, 6, 3, 6, None, None);
+        ed.set_block_with_properties_absolute(pilaster(BRICK_WALL, (0, -1)), 6, 3, 5, None, None);
+        place_connected(&mut ed, STONE_BRICK_WALL, 7, 4, 5);
+        assert_eq!(props_of(&ed, 6, 3, 5)["south"], "tall");
+        place_connected(&mut ed, STONE_BRICK_WALL, 6, 4, 5);
+        assert_eq!(props_of(&ed, 6, 3, 5)["south"], "tall");
     }
 
     #[test]
