@@ -184,8 +184,11 @@ pub fn block_before_1_20_3(name: &str) -> Option<&'static str> {
         "waxed_oxidized_chiseled_copper"
         | "waxed_oxidized_copper_grate"
         | "waxed_oxidized_copper_bulb" => "waxed_oxidized_cut_copper",
-        "waxed_exposed_copper_door" => "iron_door",
-        "copper_door" | "waxed_copper_door" | "exposed_copper_door" => "jungle_door",
+        // Wooden ones, which open by hand as copper does.
+        "copper_door"
+        | "waxed_copper_door"
+        | "exposed_copper_door"
+        | "waxed_exposed_copper_door" => "jungle_door",
         "weathered_copper_door"
         | "waxed_weathered_copper_door"
         | "oxidized_copper_door"
@@ -866,6 +869,7 @@ mod tests {
                 let known = ["grass", "sculk_vein"].contains(&saved);
                 assert!(known || drawing_block_listed(saved).is_ok(), "{saved} acts");
                 assert!(!falls(saved), "{saved}");
+                assert!(!saved.starts_with("iron_"), "{name} opens by hand");
                 for shape in [
                     "_stairs",
                     "_slab",
