@@ -1045,12 +1045,7 @@ fn fetch_range(
 ) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
     let end = start + length - 1;
     crate::net::ensure_online("land cover (ESA WorldCover)")?;
-    let response = client
-        .get(url)
-        .header("Range", format!("bytes={start}-{end}"))
-        .send()?;
-
-    let status = response.status();
+    let (status, body) = crate::net::get_range(client, url, start, end)?;
     if status.as_u16() == 404 {
         return Err(Box::new(TileAbsent));
     }
@@ -1060,7 +1055,7 @@ fn fetch_range(
         return Err(format!("HTTP {status} fetching range from {url} (expected 206)").into());
     }
 
-    Ok(response.bytes()?.to_vec())
+    Ok(body)
 }
 
 /// Decompress a TIFF tile based on compression type.
