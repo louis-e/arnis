@@ -263,22 +263,16 @@ fn fetch_range(
     }
     let end = start + length - 1;
     crate::net::ensure_online("canopy height")?;
-    let response = client
-        .get(url)
-        .header("Range", format!("bytes={start}-{end}"))
-        .send()
-        .map_err(|e| e.to_string())?;
-    if response.status().as_u16() == 404 {
+    let (status, body) =
+        crate::net::get_range(client, url, start, end).map_err(|e| e.to_string())?;
+    if status.as_u16() == 404 {
         return Err(ABSENT.into());
     }
     // A 200 here would mean the server ignored the range and is sending 450 MB.
-    if response.status().as_u16() != 206 {
-        return Err(format!("HTTP {} (expected 206)", response.status()));
+    if status.as_u16() != 206 {
+        return Err(format!("HTTP {status} (expected 206)"));
     }
-    response
-        .bytes()
-        .map(|b| b.to_vec())
-        .map_err(|e| e.to_string())
+    Ok(body)
 }
 
 impl StripIndex {

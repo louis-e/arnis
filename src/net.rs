@@ -224,6 +224,40 @@ pub fn request_permit_within(wait: std::time::Duration) -> Option<RequestPermit>
     Some(RequestPermit { _private: () })
 }
 
+/// Bytes `start..=end` of `url`, in up to three tries. Without a 206 the body is left unread.
+pub fn get_range(
+    client: &reqwest::blocking::Client,
+    url: &str,
+    start: u64,
+    end: u64,
+) -> reqwest::Result<(reqwest::StatusCode, Vec<u8>)> {
+    let mut attempt = 0;
+    loop {
+        let result = client
+            .get(url)
+            .header("Range", format!("bytes={start}-{end}"))
+            .send()
+            .and_then(|response| {
+                let status = response.status();
+                let body = match status.as_u16() {
+                    206 => response.bytes()?.to_vec(),
+                    _ => Vec::new(),
+                };
+                Ok((status, body))
+            });
+        let retry = match &result {
+            Ok((status, _)) => status.is_server_error() || status.as_u16() == 429,
+            // A silent server would hold the run for the whole timeout again.
+            Err(e) => !e.is_timeout(),
+        };
+        if !retry || attempt == 2 {
+            return result;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(500 << attempt));
+        attempt += 1;
+    }
+}
+
 /// How a request failed, coarse enough to report: never a URL, host or address.
 pub fn failure_kind(e: &reqwest::Error) -> String {
     if let Some(status) = e.status() {
@@ -316,6 +350,47 @@ mod tests {
 
     fn in_flight() -> usize {
         *IN_FLIGHT.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// What `get_range` makes of these answers, one per connection, and how many it asked for.
+    fn range_from(answers: &[&'static str]) -> (Option<(u16, Vec<u8>)>, usize) {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        let asked = std::sync::Arc::new(AtomicUsize::new(0));
+        let (count, answers) = (asked.clone(), answers.to_vec());
+        std::thread::spawn(move || {
+            for answer in answers {
+                let (mut stream, _) = listener.accept().unwrap();
+                count.fetch_add(1, Ordering::SeqCst);
+                let _ = stream.read(&mut [0; 4096]);
+                let _ = write!(stream, "HTTP/1.1 {answer}");
+            }
+        });
+        let client = reqwest::blocking::Client::builder()
+            .no_proxy()
+            .build()
+            .unwrap();
+        let got = get_range(&client, &url, 0, 1).ok();
+        let got = got.map(|(status, body)| (status.as_u16(), body));
+        (got, asked.load(Ordering::SeqCst))
+    }
+
+    #[test]
+    fn a_range_is_asked_for_again_only_when_that_may_help() {
+        const BUSY: &str = "503 X\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+        const CUT: &str = "206 X\r\nContent-Length: 2\r\nConnection: close\r\n\r\na";
+        const GOOD: &str = "206 X\r\nContent-Length: 2\r\nConnection: close\r\n\r\nab";
+        const ABSENT: &str = "404 X\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+        assert_eq!(
+            range_from(&[BUSY, CUT, GOOD]),
+            (Some((206, b"ab".to_vec())), 3)
+        );
+        assert_eq!(range_from(&[ABSENT, GOOD]), (Some((404, vec![])), 1));
+        assert_eq!(
+            range_from(&[BUSY, BUSY, BUSY, GOOD]),
+            (Some((503, vec![])), 3)
+        );
     }
 
     #[test]
