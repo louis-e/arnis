@@ -316,7 +316,8 @@ fn dyed(color: &'static str, kind: &str, props: Option<&Value>) -> Option<Luanti
         "stained_glass" => glass(is_dark(color)),
         "stained_glass_pane" => pane(is_dark(color), props),
         "bed" => bed(color, props),
-        "carpet" | "banner" | "wall_banner" | "candle" | "candle_cake" => AIR,
+        "candle" => candle(props),
+        "carpet" | "banner" | "wall_banner" | "candle_cake" => AIR,
         _ => return None,
     })
 }
@@ -407,6 +408,26 @@ fn trapdoor(steel: bool, props: Option<&Value>) -> LuantiNode {
     }
 }
 
+/// What stands in for a door whose upper half is missing. Digging a door takes the node above
+/// with it, whatever that is, and an open trapdoor looks like the lower half.
+pub fn half_door(door: LuantiNode) -> Option<LuantiNode> {
+    let name = match door.name {
+        "doors:door_wood_a" | "doors:door_wood_b" => "doors:trapdoor_open",
+        "doors:door_steel_a" | "doors:door_steel_b" => "doors:trapdoor_steel_open",
+        _ => return None,
+    };
+    Some(turned(name, (door.param2 + 2) % 4))
+}
+
+/// A jar with a small light, for a candle that burns.
+fn candle(props: Option<&Value>) -> LuantiNode {
+    if prop_eq(props, "lit", "true") {
+        node("fireflies:firefly_bottle")
+    } else {
+        AIR
+    }
+}
+
 fn bed(color: &str, props: Option<&Value>) -> LuantiNode {
     let head = prop_eq(props, "part", "head");
     let name = match (color == "white", head) {
@@ -483,6 +504,15 @@ fn lower_half(name: &'static str, props: Option<&Value>) -> LuantiNode {
         AIR
     } else {
         node(name)
+    }
+}
+
+/// Only fountains come with a level here. River water spreads two blocks instead of seven, so
+/// they run without flooding the paving.
+fn water(props: Option<&Value>) -> LuantiNode {
+    match prop_str(props, "level") {
+        Some(_) => node("default:river_water_source"),
+        None => WATER,
     }
 }
 
@@ -621,8 +651,9 @@ fn special(name: &str, props: Option<&Value>) -> Option<LuantiNode> {
         "air" | "cave_air" | "void_air" | "light" | "barrier" | "structure_void"
         | "moving_piston" => AIR,
         "lava" => node("default:lava_source"),
+        "water" => water(props),
         // Plants under water leave the water they stand in.
-        "water" | "bubble_column" | "kelp" | "kelp_plant" | "seagrass" | "tall_seagrass" => WATER,
+        "bubble_column" | "kelp" | "kelp_plant" | "seagrass" | "tall_seagrass" => WATER,
         "sea_pickle" => water_around(props),
 
         // Ground.
@@ -712,6 +743,8 @@ fn special(name: &str, props: Option<&Value>) -> Option<LuantiNode> {
             _ => node("xpanes:bar"),
         },
         "lantern" | "soul_lantern" | "end_rod" => LAMP,
+        "candle" => candle(props),
+        "redstone_lamp" if prop_eq(props, "lit", "false") => node("default:desert_stone_block"),
         "glowstone"
         | "sea_lantern"
         | "redstone_lamp"
@@ -725,6 +758,9 @@ fn special(name: &str, props: Option<&Value>) -> Option<LuantiNode> {
         | "exposed_copper_bulb"
         | "weathered_copper_bulb"
         | "oxidized_copper_bulb" => node("default:meselamp"),
+        "campfire" | "soul_campfire" if prop_eq(props, "lit", "false") => {
+            node("stairs:slab_junglewood")
+        }
         "torch" | "soul_torch" | "redstone_torch" | "fire" | "soul_fire" | "campfire"
         | "soul_campfire" => turned("default:torch", 1),
         "wall_torch" | "soul_wall_torch" | "redstone_wall_torch" => {
@@ -755,7 +791,9 @@ fn special(name: &str, props: Option<&Value>) -> Option<LuantiNode> {
         "brewing_stand" => node("vessels:glass_bottle"),
         "dispenser" | "dropper" | "observer" | "crafter" | "piston" | "sticky_piston"
         | "piston_head" | "lodestone" => node("default:stone_block"),
-        "spawner"
+        // Grindstones are the sheaves of cranes and cable cars.
+        "grindstone"
+        | "spawner"
         | "trial_spawner"
         | "vault"
         | "command_block"
@@ -765,7 +803,8 @@ fn special(name: &str, props: Option<&Value>) -> Option<LuantiNode> {
         | "jigsaw" => node("default:steelblock"),
         "respawn_anchor" | "end_portal_frame" | "creaking_heart" => node("default:obsidian_block"),
         "rail" | "detector_rail" | "activator_rail" => node("carts:rail"),
-        "powered_rail" => node("carts:powerrail"),
+        "powered_rail" if prop_eq(props, "powered", "true") => node("carts:powerrail"),
+        "powered_rail" => node("carts:brakerail"),
 
         // Plants.
         "short_grass" => node("default:grass_3"),
@@ -793,10 +832,17 @@ fn special(name: &str, props: Option<&Value>) -> Option<LuantiNode> {
             },
             3,
         ),
-        "carrots"
-        | "potatoes"
-        | "beetroots"
-        | "torchflower_crop"
+        // Later stages of cotton are brown and bare.
+        "carrots" | "potatoes" | "beetroots" => {
+            let ripe = if name == "beetroots" { 3 } else { 7 };
+            let age = prop_str(props, "age").and_then(|age| age.parse().ok());
+            node(match age.unwrap_or(ripe).min(ripe) * 3 / ripe {
+                0u8 => "farming:cotton_1",
+                1 | 2 => "farming:cotton_2",
+                _ => "farming:cotton_3",
+            })
+        }
+        "torchflower_crop"
         | "pitcher_crop"
         | "nether_wart"
         | "melon_stem"
@@ -832,7 +878,6 @@ fn special(name: &str, props: Option<&Value>) -> Option<LuantiNode> {
         // Fittings the game has nothing small enough for.
         "bell"
         | "cake"
-        | "candle"
         | "candle_cake"
         | "cave_vines"
         | "cave_vines_plant"
@@ -847,7 +892,6 @@ fn special(name: &str, props: Option<&Value>) -> Option<LuantiNode> {
         | "flower_pot"
         | "frogspawn"
         | "glow_lichen"
-        | "grindstone"
         | "hanging_roots"
         | "lever"
         | "moss_carpet"
@@ -895,7 +939,8 @@ mod tests {
     use crate::block_definitions as b;
     use std::collections::{BTreeSet, HashMap};
 
-    /// Every node of Minetest Game 5.5 and later, one a line.
+    /// Every node of Minetest Game 5.5 and later, one a line: the keys of
+    /// minetest.registered_nodes that 5.5.1 and master share.
     const NODES: &str = include_str!("../tests/fixtures/minetest_game_nodes.txt");
     const JAVA_BLOCKS: &str = include_str!("../assets/minecraft/blocks_1_21_4.txt");
 
@@ -1090,12 +1135,39 @@ mod tests {
     }
 
     #[test]
+    fn states_that_change_what_a_block_is() {
+        for (name, state, value, node) in [
+            ("water", "level", "1", "default:river_water_source"),
+            ("water", "level", "8", "default:river_water_source"),
+            ("water", "level", "0", "default:river_water_source"),
+            (
+                "redstone_lamp",
+                "lit",
+                "false",
+                "default:desert_stone_block",
+            ),
+            ("redstone_lamp", "lit", "true", "default:meselamp"),
+            ("campfire", "lit", "false", "stairs:slab_junglewood"),
+            ("campfire", "lit", "true", "default:torch"),
+            ("red_candle", "lit", "true", "fireflies:firefly_bottle"),
+            ("candle", "lit", "false", "air"),
+            ("powered_rail", "powered", "false", "carts:brakerail"),
+            ("powered_rail", "powered", "true", "carts:powerrail"),
+            ("carrots", "age", "2", "farming:cotton_1"),
+            ("beetroots", "age", "1", "farming:cotton_2"),
+            ("beetroots", "age", "3", "farming:cotton_3"),
+            ("potatoes", "age", "7", "farming:cotton_3"),
+        ] {
+            let mapped = mapped(name, Some(&props(&[(state, value)]))).unwrap();
+            assert_eq!(mapped.name, node, "{name}[{state}={value}]");
+        }
+        assert_eq!(mapped("water", None), Some(WATER));
+    }
+
+    #[test]
     fn only_what_stands_in_water_leaves_water() {
         for name in ["sea_pickle", "tube_coral", "dead_fire_coral_fan"] {
-            let node = |wet: &str| {
-                let props = HashMap::from([("waterlogged".to_string(), Value::String(wet.into()))]);
-                mapped(name, Some(&Value::Compound(props)))
-            };
+            let node = |wet: &str| mapped(name, Some(&props(&[("waterlogged", wet)])));
             assert_eq!(node("false"), Some(AIR), "{name}");
             assert_eq!(node("true"), Some(WATER), "{name}");
             assert_eq!(mapped(name, None), Some(WATER), "{name}");

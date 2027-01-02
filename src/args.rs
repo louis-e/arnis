@@ -69,7 +69,7 @@ pub struct Args {
     pub luanti: bool,
 
     /// Game the Luanti world is made for: mineclonia, or minetest for Minetest Game
-    #[arg(long, value_enum, default_value_t = LuantiGame::Mineclonia)]
+    #[arg(long, value_enum, default_value_t = LuantiGame::Mineclonia, requires = "luanti")]
     pub luanti_game: LuantiGame,
 
     /// Generate a Hytale world (experimental) instead of Java Edition
@@ -2037,9 +2037,6 @@ pub fn validate_args(args: &Args) -> Result<(), String> {
     {
         return Err("Pick one of --bedrock, --luanti and --hytale.".to_string());
     }
-    if args.luanti_game != LuantiGame::default() && !args.luanti {
-        return Err("--luanti-game only applies to Luanti worlds; add --luanti.".to_string());
-    }
 
     // The legacy --terrain flag is redundant now that terrain is the default, but it must
     // not silently lose against a mode that asks for flat ground.
@@ -2834,10 +2831,11 @@ mod tests {
         assert!(validate_args(&minetest).is_ok());
         for other in [
             &["--luanti-game", "minetest"][..],
-            &["--luanti-game", "minetest", "--bedrock"],
+            &["--luanti-game", "mineclonia", "--bedrock"],
         ] {
-            let err = validate_args(&parse(other)).unwrap_err();
-            assert!(err.contains("--luanti-game"), "{err}");
+            let args = ["arnis", "--bbox", "1,2,3,4", "--output-dir", "x"];
+            let err = Args::try_parse_from(args.iter().chain(other)).unwrap_err();
+            assert!(err.to_string().contains("--luanti"), "{err}");
         }
 
         assert_eq!(MobSpawning::from_str_lossy("animals"), MobSpawning::Animals);

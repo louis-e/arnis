@@ -248,7 +248,8 @@ function initSearch() {
     });
     let any = false;
     content.querySelectorAll('.settings-section').forEach((section) => {
-      const hit = !!section.querySelector('.settings-row:not(.search-miss)');
+      // A row hidden with its format matches too, but shows nothing.
+      const hit = [...section.querySelectorAll('.settings-row:not(.search-miss)')].some((row) => row.style.display !== 'none');
       section.classList.toggle('search-miss', searching && !hit);
       if (hit && !(advancedOff && section.classList.contains('meld-only'))) any = true;
     });
