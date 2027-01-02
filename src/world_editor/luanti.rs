@@ -388,44 +388,49 @@ fn write_env_meta(
     Ok(())
 }
 
-fn write_worldmod(
-    world_dir: &Path,
-    spawn_x: i32,
-    spawn_y: i32,
-    spawn_z: i32,
-    game: LuantiGame,
-) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    let mod_dir = world_dir.join("worldmods").join("arnis_mapgen");
-    fs::create_dir_all(&mod_dir)?;
+/// Players and furniture in a Minetest Game world; `SPAWN` is set above it in the script.
+const MINETEST_GAME_PLAYERS_AND_FURNITURE: &str = r#"-- New players start here. Later they are where they left, or at their bed.
+minetest.register_on_newplayer(function(player)
+    player:set_pos(SPAWN)
+end)
 
-    // Write mod.conf (optional_depends on mcl_spawn so we load after Mineclonia's spawn)
-    let mut mc = fs::File::create(mod_dir.join("mod.conf"))?;
-    writeln!(mc, "name = arnis_mapgen")?;
-    writeln!(
-        mc,
-        "description = Arnis world configuration (singlenode mapgen + spawn)"
-    )?;
-    writeln!(mc, "optional_depends = mcl_spawn")?;
+minetest.register_on_joinplayer(function(player)
+    local name = player:get_player_name()
+    local privs = minetest.get_player_privs(name)
+    privs.fast = true
+    privs.fly = true
+    minetest.set_player_privs(name, privs)
+end)
 
-    if game == LuantiGame::Mineclonia {
-        // Write mcl_levelgen.conf to inhibit Mineclonia's custom mapgen
-        let mut lc = fs::File::create(mod_dir.join("mcl_levelgen.conf"))?;
-        writeln!(lc, "disable_mcl_levelgen = true")?;
-    }
+minetest.register_on_respawnplayer(function(player)
+    if minetest.get_modpath("beds") and beds.spawn[player:get_player_name()]
+            and minetest.settings:get_bool("enable_bed_respawn", true) then
+        return false
+    end
+    player:set_pos(SPAWN)
+    return true
+end)
 
-    let mut f = fs::File::create(mod_dir.join("init.lua"))?;
-    writeln!(f, "-- Arnis world configuration")?;
-    writeln!(
-        f,
-        "minetest.set_mapgen_setting(\"mg_name\", \"singlenode\", true)"
-    )?;
-    writeln!(f)?;
-    writeln!(
-        f,
-        "local SPAWN = {{x={}, y={}, z={}}}",
-        spawn_x, spawn_y, spawn_z
-    )?;
-    writeln!(f)?;
+-- These get their inventory and form from on_construct, which has not run for a node
+-- that came with the map.
+minetest.register_lbm({
+    label = "Set up furniture",
+    name = "arnis_mapgen:furniture",
+    nodenames = {
+        "default:bookshelf", "default:chest", "default:furnace", "default:sign_wall_wood",
+    },
+    run_at_every_load = true,
+    action = function(pos, node)
+        local set_up = minetest.registered_nodes[node.name].on_construct
+        if set_up and next(minetest.get_meta(pos):to_table().fields) == nil then
+            set_up(pos)
+        end
+    end,
+})
+"#;
+
+/// Sends players to `SPAWN` on every join and respawn.
+fn write_mineclonia_spawn(f: &mut fs::File) -> std::io::Result<()> {
     writeln!(f, "-- Teleport player to our spawn after a short delay")?;
     writeln!(
         f,
@@ -453,6 +458,55 @@ fn write_worldmod(
     writeln!(f, "    return true")?;
     writeln!(f, "end)")?;
     writeln!(f)?;
+    Ok(())
+}
+
+fn write_worldmod(
+    world_dir: &Path,
+    spawn_x: i32,
+    spawn_y: i32,
+    spawn_z: i32,
+    game: LuantiGame,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let mod_dir = world_dir.join("worldmods").join("arnis_mapgen");
+    fs::create_dir_all(&mod_dir)?;
+
+    // Write mod.conf (optional_depends so we load after the mod that places players)
+    let mut mc = fs::File::create(mod_dir.join("mod.conf"))?;
+    writeln!(mc, "name = arnis_mapgen")?;
+    writeln!(
+        mc,
+        "description = Arnis world configuration (singlenode mapgen + spawn)"
+    )?;
+    let spawn_mod = match game {
+        LuantiGame::Mineclonia => "mcl_spawn",
+        LuantiGame::MinetestGame => "beds",
+    };
+    writeln!(mc, "optional_depends = {spawn_mod}")?;
+
+    if game == LuantiGame::Mineclonia {
+        // Write mcl_levelgen.conf to inhibit Mineclonia's custom mapgen
+        let mut lc = fs::File::create(mod_dir.join("mcl_levelgen.conf"))?;
+        writeln!(lc, "disable_mcl_levelgen = true")?;
+    }
+
+    let mut f = fs::File::create(mod_dir.join("init.lua"))?;
+    writeln!(f, "-- Arnis world configuration")?;
+    writeln!(
+        f,
+        "minetest.set_mapgen_setting(\"mg_name\", \"singlenode\", true)"
+    )?;
+    writeln!(f)?;
+    writeln!(
+        f,
+        "local SPAWN = {{x={}, y={}, z={}}}",
+        spawn_x, spawn_y, spawn_z
+    )?;
+    writeln!(f)?;
+    match game {
+        LuantiGame::Mineclonia => write_mineclonia_spawn(&mut f)?,
+        LuantiGame::MinetestGame => writeln!(f, "{MINETEST_GAME_PLAYERS_AND_FURNITURE}")?,
+    }
 
     writeln!(
         f,
@@ -674,6 +728,50 @@ fn write_map_database(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn each_game_gets_its_own_world_files() {
+        let files = |game| {
+            let dir = tempfile::tempdir().unwrap();
+            let mode = crate::args::GameMode::Creative;
+            write_world_mt(dir.path(), game, None, 1, 2, 3, mode).unwrap();
+            write_map_meta(dir.path(), game).unwrap();
+            write_worldmod(dir.path(), 1, 2, 3, game).unwrap();
+            let worldmod = dir.path().join("worldmods/arnis_mapgen");
+            let read = |path: std::path::PathBuf| fs::read_to_string(path).unwrap();
+            (
+                read(dir.path().join("world.mt")) + &read(dir.path().join("map_meta.txt")),
+                read(worldmod.join("mod.conf")) + &read(worldmod.join("init.lua")),
+                worldmod.join("mcl_levelgen.conf").exists(),
+            )
+        };
+        let (world, script, levelgen) = files(LuantiGame::Mineclonia);
+        assert!(world.contains("gameid = mineclonia\n") && world.contains("mcl_singlenode_mapgen"));
+        assert!(script.contains("optional_depends = mcl_spawn\n") && levelgen);
+        assert!(!script.contains("default:"));
+
+        let (world, script, levelgen) = files(LuantiGame::MinetestGame);
+        assert!(world.contains("gameid = minetest\n"));
+        assert!(!world.contains("mcl_") && !script.contains("mcl_") && !levelgen);
+        assert!(script.contains("local SPAWN = {x=1, y=2, z=3}"));
+        for part in ["register_on_newplayer", "register_lbm", "fix_light"] {
+            assert!(script.contains(part), "{part}");
+        }
+    }
+
+    /// The Lua starts the furniture that needs it, by the names the block map writes.
+    #[test]
+    fn every_node_with_an_inventory_or_form_is_set_up() {
+        use crate::block_definitions as b;
+        for block in [b::CHEST, b::BOOKSHELF, b::FURNACE, b::SIGN] {
+            let name = to_luanti_node(block, LuantiGame::MinetestGame, None).name;
+            let quoted = format!("\"{name}\"");
+            assert!(
+                MINETEST_GAME_PLAYERS_AND_FURNITURE.contains(&quoted),
+                "{name}"
+            );
+        }
+    }
 
     #[test]
     fn test_encode_block_pos_origin() {

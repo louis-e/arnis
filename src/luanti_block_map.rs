@@ -20,10 +20,14 @@ use std::sync::Mutex;
 // unchanged from it.
 
 /// Supported Luanti game pack
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, clap::ValueEnum)]
 pub enum LuantiGame {
-    /// Mineclonia — Minecraft-like game for Luanti
+    /// Close to Minecraft, with most of its blocks
+    #[default]
     Mineclonia,
+    /// Minetest Game, the simpler game Luanti used to come with
+    #[value(name = "minetest", aliases = ["minetest_game", "minetest-game"])]
+    MinetestGame,
 }
 
 impl LuantiGame {
@@ -31,11 +35,22 @@ impl LuantiGame {
     pub fn game_id(&self) -> &'static str {
         match self {
             Self::Mineclonia => "mineclonia",
+            // The engine drops the "_game" of the folder minetest_game.
+            Self::MinetestGame => "minetest",
+        }
+    }
+
+    /// The game a GUI output format ("luanti_mineclonia", "luanti_minetest") names, if any.
+    pub fn from_world_format(format: &str) -> Option<Self> {
+        match format.strip_prefix("luanti")? {
+            "_minetest" => Some(Self::MinetestGame),
+            _ => Some(Self::Mineclonia),
         }
     }
 }
 
 /// A Luanti node with its name and param2 value
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct LuantiNode {
     pub name: &'static str,
     pub param2: u8,
@@ -58,7 +73,7 @@ pub struct LuantiNode {
 ///   "east"  (+X)             → 1
 ///   "south" (+Z_mc = -Z_lt) → 2
 ///   "west"  (-X)             → 3
-fn facing_to_facedir(facing: &str) -> u8 {
+pub(crate) fn facing_to_facedir(facing: &str) -> u8 {
     match facing {
         "north" => 0,
         "east" => 1,
@@ -69,7 +84,7 @@ fn facing_to_facedir(facing: &str) -> u8 {
 }
 
 /// Read a string property from an optional NBT compound.
-fn prop_str<'a>(props: Option<&'a Value>, key: &str) -> Option<&'a str> {
+pub(crate) fn prop_str<'a>(props: Option<&'a Value>, key: &str) -> Option<&'a str> {
     match props {
         Some(Value::Compound(map)) => match map.get(key) {
             Some(Value::String(s)) => Some(s.as_str()),
@@ -80,7 +95,7 @@ fn prop_str<'a>(props: Option<&'a Value>, key: &str) -> Option<&'a str> {
 }
 
 /// Check if a string property equals a specific value.
-fn prop_eq(props: Option<&Value>, key: &str, val: &str) -> bool {
+pub(crate) fn prop_eq(props: Option<&Value>, key: &str, val: &str) -> bool {
     prop_str(props, key) == Some(val)
 }
 
@@ -190,7 +205,7 @@ fn slab_half(block: Block, props: Option<&Value>, name: &'static str) -> &'stati
 /// Java `facing` of a block growing out of a surface (amethyst buds) → Luanti wallmounted
 /// param2, which names the surface it hangs on: 0 = y+, 1 = y-, 2 = x+, 3 = x-, 4 = z+,
 /// 5 = z-. The surface is opposite the facing, and MC's -Z (north) is Luanti's +Z.
-fn facing_to_wallmounted(facing: &str) -> u8 {
+pub(crate) fn facing_to_wallmounted(facing: &str) -> u8 {
     match facing {
         "down" => 0,
         "up" => 1,
@@ -307,6 +322,7 @@ fn conv_chain(block: Block, props: Option<&Value>) -> LuantiNode {
 pub fn to_luanti_node(block: Block, game: LuantiGame, props: Option<&Value>) -> LuantiNode {
     match game {
         LuantiGame::Mineclonia => to_mineclonia_node(block, props),
+        LuantiGame::MinetestGame => crate::minetest_game_map::to_node(block, props),
     }
 }
 
@@ -961,6 +977,15 @@ mod tests {
         VINES, WHITE_BED,
     };
     use std::collections::HashMap;
+
+    #[test]
+    fn a_world_format_names_its_game() {
+        let game = LuantiGame::from_world_format;
+        assert_eq!(game("luanti_mineclonia"), Some(LuantiGame::Mineclonia));
+        assert_eq!(game("luanti_minetest"), Some(LuantiGame::MinetestGame));
+        assert_eq!(game("luanti"), Some(LuantiGame::Mineclonia));
+        assert_eq!(game("java"), None);
+    }
 
     /// Blocks Mineclonia has no node for, so they can only fall back. Keep this
     /// list short: every entry is a block that exports as plain stone.

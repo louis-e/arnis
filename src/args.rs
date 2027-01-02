@@ -2,6 +2,7 @@ use crate::coordinate_system::geographic::LLBBox;
 use crate::element_processing::christmas::season::ChristmasMode;
 use crate::element_processing::road_detail::RoadDetail;
 use crate::java_version::JavaVersion;
+use crate::luanti_block_map::LuantiGame;
 use clap::builder::FalseyValueParser;
 use clap::{ArgAction, Parser};
 use std::path::PathBuf;
@@ -66,6 +67,10 @@ pub struct Args {
     /// Generate a Luanti/Minetest world (map.sqlite) instead of Java Edition
     #[arg(long)]
     pub luanti: bool,
+
+    /// Game the Luanti world is made for: mineclonia, or minetest for Minetest Game
+    #[arg(long, value_enum, default_value_t = LuantiGame::Mineclonia)]
+    pub luanti_game: LuantiGame,
 
     /// Generate a Hytale world (experimental) instead of Java Edition
     #[arg(long)]
@@ -2032,6 +2037,9 @@ pub fn validate_args(args: &Args) -> Result<(), String> {
     {
         return Err("Pick one of --bedrock, --luanti and --hytale.".to_string());
     }
+    if args.luanti_game != LuantiGame::default() && !args.luanti {
+        return Err("--luanti-game only applies to Luanti worlds; add --luanti.".to_string());
+    }
 
     // The legacy --terrain flag is redundant now that terrain is the default, but it must
     // not silently lose against a mode that asks for flat ground.
@@ -2125,7 +2133,8 @@ pub fn validate_args(args: &Args) -> Result<(), String> {
         return Err("--map-preview is not supported for Luanti or Hytale worlds.".to_string());
     }
 
-    // Mineclonia spawns by its own settings, which live outside the world.
+    // Mineclonia spawns by its own settings, which live outside the world. Minetest Game has
+    // no animals.
     if args.mob_spawning.spawns() && args.sandbox() {
         return Err("--mob-spawning is not available for Luanti or Hytale worlds.".to_string());
     }
@@ -2818,6 +2827,18 @@ mod tests {
         assert!(validate_args(&parse(&["--hytale"])).is_ok());
         assert!(validate_args(&parse(&["--hytale", "--disable-height-limit"])).is_err());
         assert!(validate_args(&parse(&["--hytale", "--luanti"])).is_err());
+
+        assert_eq!(parse(&["--luanti"]).luanti_game, LuantiGame::Mineclonia);
+        let minetest = parse(&["--luanti", "--luanti-game", "minetest"]);
+        assert_eq!(minetest.luanti_game, LuantiGame::MinetestGame);
+        assert!(validate_args(&minetest).is_ok());
+        for other in [
+            &["--luanti-game", "minetest"][..],
+            &["--luanti-game", "minetest", "--bedrock"],
+        ] {
+            let err = validate_args(&parse(other)).unwrap_err();
+            assert!(err.contains("--luanti-game"), "{err}");
+        }
 
         assert_eq!(MobSpawning::from_str_lossy("animals"), MobSpawning::Animals);
         assert_eq!(MobSpawning::from_str_lossy("all"), MobSpawning::All);

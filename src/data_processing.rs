@@ -1275,9 +1275,12 @@ pub fn generate_world_with_options(
         (lo.lng() + hi.lng()) / 2.0,
     )
     .building_region();
-    // Hytale's concrete powder is an olive clay; stone flags read as paving there.
+    // Hytale's concrete powder is an olive clay, and Minetest Game has no two greys close
+    // enough to mix; stone flags read as paving in both.
+    let flags_only = args.hytale
+        || options.luanti_game == Some(crate::luanti_block_map::LuantiGame::MinetestGame);
     crate::element_processing::surfaces::set_concrete_pavements(
-        region != crate::element_processing::buildings::BuildingRegion::Europe && !args.hytale,
+        region != crate::element_processing::buildings::BuildingRegion::Europe && !flags_only,
     );
 
     // --road-detail compact leaves the minor ways out before anything sees them.

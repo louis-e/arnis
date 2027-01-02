@@ -1637,7 +1637,7 @@ function initSettings() {
       refreshWorldRulesRows();
     });
   });
-  document.querySelectorAll('#world-type-group, #mob-spawning-group, #signage-group, #christmas-group, .segmented-control[id^="meld-"]').forEach((group) => {
+  document.querySelectorAll('#world-type-group, #mob-spawning-group, #signage-group, #christmas-group, #luanti-game-group, .segmented-control[id^="meld-"]').forEach((group) => {
     group.querySelectorAll(".segment").forEach((btn) => {
       btn.addEventListener("click", () => {
         group.querySelectorAll(".segment").forEach((b) => b.classList.remove("active"));
@@ -2231,7 +2231,7 @@ function initSettings() {
 let selectedWorldFormat = 'java'; // Default to Java
 
 const VALID_FORMATS = ['java', 'bedrock', 'luanti', 'hytale'];
-// Experimental: each shows its button and save path once enabled under Advanced.
+// Experimental: each shows its button and settings once enabled under Advanced.
 const EXPERIMENTAL_FORMATS = ['luanti', 'hytale'];
 
 // Sets a toggle another one depends on. Dispatches, so the settings store persists the
@@ -2331,11 +2331,13 @@ function initExperimentalFormatToggle(format) {
   const btn = document.getElementById(`format-${format}`);
   if (!toggle || !btn) return;
 
-  const pathRow = document.getElementById(`${format}-save-path-row`);
+  const rows = ['game', 'save-path']
+    .map((name) => document.getElementById(`${format}-${name}-row`))
+    .filter(Boolean);
   const apply = (enabled) => {
     btn.style.display = enabled ? '' : 'none';
-    // A save path for a format nobody can pick is only noise.
-    if (pathRow) pathRow.style.display = enabled ? '' : 'none';
+    // Settings of a format nobody can pick are only noise.
+    rows.forEach((row) => { row.style.display = enabled ? '' : 'none'; });
     refreshFormatButtonEdges();
   };
 
@@ -2366,7 +2368,8 @@ function setWorldFormat(format) {
 
 function getEffectiveWorldFormat() {
   if (selectedWorldFormat === 'luanti') {
-    return 'luanti_mineclonia';
+    const game = document.querySelector('#luanti-game-group .segment.active');
+    return `luanti_${game?.dataset.luantiGame || 'mineclonia'}`;
   }
   return selectedWorldFormat;
 }

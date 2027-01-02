@@ -200,8 +200,8 @@ Aeroplanes and jet bridge by French_Prod</p>
 <p>The Luanti block mapping (<code>src/luanti_block_map.rs</code>) is derived from <a href="https://github.com/rollerozxa/MC2MT" target="_blank" rel="noopener noreferrer">MC2MT</a> by rollerozxa. Licensed under <a href="https://www.gnu.org/licenses/old-licenses/lgpl-2.1.html" target="_blank" rel="noopener noreferrer">LGPL-2.1-or-later</a>.</p>
 </div>
 <div class="credit">
-<h4>Mineclonia</h4>
-<p>Generated Luanti worlds use the <a href="https://content.luanti.org/packages/Mineclonia/mineclonia/" target="_blank" rel="noopener noreferrer">Mineclonia</a> game pack for Luanti. Mineclonia is independent of and not associated with Mojang or Microsoft.</p>
+<h4>Mineclonia and Minetest Game</h4>
+<p>Generated Luanti worlds use the nodes of <a href="https://content.luanti.org/packages/Mineclonia/mineclonia/" target="_blank" rel="noopener noreferrer">Mineclonia</a> or <a href="https://content.luanti.org/packages/Minetest/minetest_game/" target="_blank" rel="noopener noreferrer">Minetest Game</a>, which are installed in Luanti and not part of Arnis. Mineclonia is independent of and not associated with Mojang or Microsoft.</p>
 </div>
 <div class="credit">
 <h4>Luanti (formerly Minetest)</h4>
