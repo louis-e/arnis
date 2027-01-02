@@ -192,6 +192,8 @@ const SEARCH_WORDS = {
   'voxy-lod-toggle': 'render distance far view',
   'dh-lod-toggle': 'render distance far view',
   'disable-height-limit-toggle': 'tall mountains y limit',
+  'enable-luanti-toggle': 'minetest game world format',
+  'enable-hytale-toggle': 'game world format',
   'scale-value-slider': 'size smaller bigger',
   'language-select': 'sprache langue idioma translation',
   'clear-cache-button': 'disk space storage delete',

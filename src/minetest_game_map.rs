@@ -486,6 +486,15 @@ fn lower_half(name: &'static str, props: Option<&Value>) -> LuantiNode {
     }
 }
 
+/// Sea pickles and coral also stand on dry land, in models above all.
+fn water_around(props: Option<&Value>) -> LuantiNode {
+    if prop_eq(props, "waterlogged", "false") {
+        AIR
+    } else {
+        WATER
+    }
+}
+
 /// A plant of one cell.
 fn flower(name: &str) -> Option<&'static str> {
     Some(match name {
@@ -611,10 +620,10 @@ fn special(name: &str, props: Option<&Value>) -> Option<LuantiNode> {
     Some(match name {
         "air" | "cave_air" | "void_air" | "light" | "barrier" | "structure_void"
         | "moving_piston" => AIR,
-        "lava" | "lava_cauldron" => node("default:lava_source"),
+        "lava" => node("default:lava_source"),
         // Plants under water leave the water they stand in.
-        "water" | "bubble_column" | "kelp" | "kelp_plant" | "seagrass" | "tall_seagrass"
-        | "sea_pickle" => WATER,
+        "water" | "bubble_column" | "kelp" | "kelp_plant" | "seagrass" | "tall_seagrass" => WATER,
+        "sea_pickle" => water_around(props),
 
         // Ground.
         "grass_block" | "podzol" | "mycelium" | "moss_block" | "pale_moss_block"
@@ -734,6 +743,7 @@ fn special(name: &str, props: Option<&Value>) -> Option<LuantiNode> {
         "lectern" => front("stairs:stair_wood", props),
         "cauldron"
         | "water_cauldron"
+        | "lava_cauldron"
         | "powder_snow_cauldron"
         | "hopper"
         | "stonecutter"
@@ -809,7 +819,7 @@ fn special(name: &str, props: Option<&Value>) -> Option<LuantiNode> {
         _ if name.starts_with("dead_") && name.ends_with("_coral_block") => {
             node("default:coral_skeleton")
         }
-        _ if name.contains("_coral") => WATER,
+        _ if name.contains("_coral") => water_around(props),
 
         "oak_sign" | "spruce_sign" | "birch_sign" | "jungle_sign" | "acacia_sign"
         | "dark_oak_sign" | "mangrove_sign" | "cherry_sign" | "pale_oak_sign" | "bamboo_sign"
@@ -1077,6 +1087,19 @@ mod tests {
             ("doors:trapdoor_steel_open", 21)
         );
         assert_eq!(hatch("south", "top", "false"), ("doors:trapdoor_steel", 20));
+    }
+
+    #[test]
+    fn only_what_stands_in_water_leaves_water() {
+        for name in ["sea_pickle", "tube_coral", "dead_fire_coral_fan"] {
+            let node = |wet: &str| {
+                let props = HashMap::from([("waterlogged".to_string(), Value::String(wet.into()))]);
+                mapped(name, Some(&Value::Compound(props)))
+            };
+            assert_eq!(node("false"), Some(AIR), "{name}");
+            assert_eq!(node("true"), Some(WATER), "{name}");
+            assert_eq!(mapped(name, None), Some(WATER), "{name}");
+        }
     }
 
     #[test]

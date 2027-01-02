@@ -2300,6 +2300,7 @@ function initDisastersCoupling() {
 
 function initWorldFormatToggle() {
   EXPERIMENTAL_FORMATS.forEach(initExperimentalFormatToggle);
+  document.getElementById('luanti-game-group')?.addEventListener('click', refreshExperimentalFormatAvailability);
 
   const savedFormat = localStorage.getItem('arnis-world-format');
   if (savedFormat && VALID_FORMATS.includes(savedFormat)) {
@@ -2355,6 +2356,10 @@ function initExperimentalFormatToggle(format) {
   });
 }
 
+function luantiGameButton() {
+  return document.querySelector('#luanti-game-group .segment.active');
+}
+
 function setWorldFormat(format) {
   if (!VALID_FORMATS.includes(format) || liveActive()) return;
   if (EXPERIMENTAL_FORMATS.includes(format) && (!isFormatEnabled(format) || isOneWorldToggleOn())) return;
@@ -2368,8 +2373,7 @@ function setWorldFormat(format) {
 
 function getEffectiveWorldFormat() {
   if (selectedWorldFormat === 'luanti') {
-    const game = document.querySelector('#luanti-game-group .segment.active');
-    return `luanti_${game?.dataset.luantiGame || 'mineclonia'}`;
+    return `luanti_${luantiGameButton()?.dataset.luantiGame || 'mineclonia'}`;
   }
   return selectedWorldFormat;
 }
@@ -4039,7 +4043,9 @@ function refreshExperimentalFormatAvailability() {
     const btn = document.getElementById(`format-${format}`);
     if (btn) {
       btn.disabled = on;
-      btn.title = on ? 'Not available in One World mode' : '';
+      // Luanti lists a world only under the game it was made for, so its button names the game.
+      const game = format === 'luanti' ? luantiGameButton()?.textContent || '' : '';
+      btn.title = on ? 'Not available in One World mode' : game;
     }
     setSettingsRowAvailable(`enable-${format}-toggle`, !on, 'reason_not_one_world');
     if (on && selectedWorldFormat === format) setWorldFormat('java');
