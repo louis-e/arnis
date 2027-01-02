@@ -560,7 +560,7 @@ const KEPT_STATES: [&str; 28] = [
 const MAX_NAME: usize = 64;
 const MAX_STATES: usize = 16;
 const MAX_STATE_WORD: usize = 32;
-/// The blocks of the oldest game version that takes a block by its name, a line a name.
+/// The blocks of 1.21.4, which a drawing may name, a line a name.
 const VANILLA: &str = include_str!("../../assets/minecraft/blocks_1_21_4.txt");
 /// Stands for a block beyond the table while a drawing is only judged.
 const UNNAMED: Block = Block::from_raw_id(u16::MAX);
@@ -693,8 +693,9 @@ fn safe_states(drawn: &Drawn, built_in: Option<Value>) -> HashMap<String, Value>
 }
 
 /// Drawing palettes are nested. Every output takes the shared table, Bedrock
-/// also takes names with tested translations, and modern Java takes every
-/// name accepted by `drawing_block`. The most restrictive block decides.
+/// also takes names with tested translations, and Java takes every name
+/// accepted by `drawing_block`, an older game's world by a stand-in where it
+/// lacks the block. The most restrictive block decides.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum DrawingPalette {
     Shared,
@@ -1244,7 +1245,7 @@ fn nothing_falls(
 }
 
 /// Blocks the game lets fall where nothing holds them up.
-pub(super) fn falls(base: &str) -> bool {
+pub(crate) fn falls(base: &str) -> bool {
     let anvil = matches!(base, "anvil" | "chipped_anvil" | "damaged_anvil");
     anvil || matches!(base, "sand" | "red_sand" | "gravel") || base.ends_with("_concrete_powder")
 }

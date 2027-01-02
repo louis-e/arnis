@@ -655,15 +655,9 @@ fn bedrock_checks_the_drawings_file_as_well_as_its_listed_blocks() {
         ("minecraft:purpur_pillar", 0), // the file disagrees with the listing
     ] {
         let file = house(state);
-        let (home, asked) = serve_files(vec![file.clone()]);
+        let (home, _) = serve_files(vec![file.clone()]);
         let listed = entry_json("Q1", 7, &file, &home).replace(origin, &named);
         let list = list_of(&[listed], &home);
-        let mut old = world_turned(TURN);
-        old.mc_version = crate::java_version::JavaVersion::V1_21_1;
-        let elements = [building(7, &old, Some("Q1"))];
-        let (landmarks, _) = Run::new().prescan(&list, &Decisions::default(), &old, &elements);
-        assert_eq!(landmarks.placement_count(), 0);
-        assert_eq!(asked.load(Ordering::SeqCst), 0);
         for angle in [TURN, TURN + 90.0, TURN + 15.0] {
             let mut args = world_turned(angle);
             args.bedrock = true;
@@ -671,6 +665,28 @@ fn bedrock_checks_the_drawings_file_as_well_as_its_listed_blocks() {
             let (landmarks, _) = Run::new().prescan(&list, &Decisions::default(), &args, &elements);
             assert_eq!(landmarks.placement_count(), expected, "{state} at {angle}");
             assert_eq!(replaced(&landmarks).len(), expected);
+        }
+    }
+}
+
+#[test]
+fn a_java_world_for_any_version_takes_a_drawing_with_any_block() {
+    use crate::java_version::JavaVersion::{V1_20_1, V1_21_1, V1_21_4};
+    let _floor = floor();
+    let origin = r#""origin": [0, 0, 0]"#;
+    for block in ["purpur_pillar", "polished_tuff", "resin_bricks"] {
+        let file = house(&format!("minecraft:{block}"));
+        let (home, asked) = serve_files(vec![file.clone()]);
+        let named = format!(r#"{origin}, "blocks": ["bricks", "{block}"]"#);
+        let listed = entry_json("Q1", 7, &file, &home).replace(origin, &named);
+        let list = list_of(&[listed], &home);
+        for (i, version) in [V1_20_1, V1_21_1, V1_21_4].into_iter().enumerate() {
+            let mut args = world_turned(TURN);
+            args.mc_version = version;
+            let elements = [building(7, &args, Some("Q1"))];
+            let (landmarks, _) = Run::new().prescan(&list, &Decisions::default(), &args, &elements);
+            assert_eq!(landmarks.placement_count(), 1, "{block} {version:?}");
+            assert_eq!(asked.load(Ordering::SeqCst), i + 1);
         }
     }
 }

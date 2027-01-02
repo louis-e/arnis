@@ -2,6 +2,8 @@
 //! either way; the target decides level.dat, blocks newer than it, how displays name models
 //! and, for 1.20.1, how items and banners are saved.
 
+use crate::args::Args;
+use crate::world_editor::WorldFormat;
 use fastnbt::Value;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU8, Ordering};
@@ -108,31 +110,167 @@ fn from_code(code: u8) -> JavaVersion {
     }
 }
 
-/// The 1.21.1 block that stands in for one added after it, both bare names with the same
-/// properties.
+/// The 1.21.1 block that stands in for one added after it: of the same shape and, of those, the
+/// nearest in colour that neither acts, falls nor shines. Both are bare names.
 pub fn block_before_1_21_4(name: &str) -> Option<&'static str> {
-    match name {
-        // The palest planks 1.21.1 has.
-        "pale_oak_trapdoor" => Some("birch_trapdoor"),
-        "pale_oak_fence" => Some("birch_fence"),
-        "pale_oak_planks" => Some("birch_planks"),
-        _ => None,
-    }
+    Some(match name {
+        // The palest wood that is not pink; quartz where it comes far nearer.
+        "pale_oak_planks" => "birch_planks",
+        "pale_oak_fence" => "birch_fence",
+        "pale_oak_fence_gate" => "birch_fence_gate",
+        "pale_oak_door" => "birch_door",
+        "pale_oak_trapdoor" => "birch_trapdoor",
+        "pale_oak_button" => "birch_button",
+        "pale_oak_pressure_plate" => "birch_pressure_plate",
+        "pale_oak_slab" => "smooth_quartz_slab",
+        "pale_oak_stairs" => "smooth_quartz_stairs",
+        "stripped_pale_oak_log" | "stripped_pale_oak_wood" => "quartz_pillar",
+        "pale_oak_log" => "acacia_log",
+        "pale_oak_wood" => "acacia_wood",
+        "pale_oak_leaves" => "azalea_leaves",
+        // One of a kind that does not grow on its own.
+        "pale_oak_sapling" => "dark_oak_sapling",
+        "potted_pale_oak_sapling" => "potted_dark_oak_sapling",
+        "pale_moss_block" => "tuff",
+        "pale_moss_carpet" => "moss_carpet",
+        "pale_hanging_moss" => "hanging_roots",
+        "closed_eyeblossom" | "open_eyeblossom" => "pink_tulip",
+        "potted_closed_eyeblossom" | "potted_open_eyeblossom" => "potted_pink_tulip",
+        "resin_block" => "orange_concrete",
+        "resin_bricks" => "cut_red_sandstone",
+        "chiseled_resin_bricks" => "chiseled_red_sandstone",
+        "resin_brick_slab" => "cut_red_sandstone_slab",
+        "resin_brick_stairs" => "red_sandstone_stairs",
+        "resin_brick_wall" => "red_sandstone_wall",
+        // The only thin one on any side that neither grows nor shines.
+        "resin_clump" => "sculk_vein",
+        _ => return None,
+    })
 }
 
-/// The 1.20.1 block that stands in for one added after it, both bare names with the same
-/// properties.
+/// The 1.20.1 block that stands in for one added after it, chosen alike.
 pub fn block_before_1_20_3(name: &str) -> Option<&'static str> {
-    match name {
+    Some(match name {
         // Renamed in 1.20.3.
-        "short_grass" => Some("grass"),
-        "waxed_exposed_chiseled_copper" | "waxed_exposed_copper_grate" => {
-            Some("waxed_exposed_cut_copper")
+        "short_grass" => "grass",
+        "polished_tuff" => "tuff",
+        "tuff_bricks" => "stone_bricks",
+        "chiseled_tuff" | "chiseled_tuff_bricks" => "chiseled_stone_bricks",
+        // No tuff has these shapes yet; stone brick is the nearest grey that has all three.
+        "tuff_slab" | "polished_tuff_slab" | "tuff_brick_slab" => "stone_brick_slab",
+        "tuff_stairs" | "polished_tuff_stairs" | "tuff_brick_stairs" => "stone_brick_stairs",
+        "tuff_wall" | "polished_tuff_wall" | "tuff_brick_wall" => "stone_brick_wall",
+        // There is no grate yet, and a bulb is drawn unlit.
+        "chiseled_copper" | "copper_grate" | "copper_bulb" => "cut_copper",
+        "exposed_chiseled_copper" | "exposed_copper_grate" | "exposed_copper_bulb" => {
+            "exposed_cut_copper"
         }
-        "waxed_exposed_copper_door" => Some("iron_door"),
-        "polished_tuff_slab" => Some("polished_deepslate_slab"),
-        _ => block_before_1_21_4(name),
+        "weathered_chiseled_copper" | "weathered_copper_grate" | "weathered_copper_bulb" => {
+            "weathered_cut_copper"
+        }
+        "oxidized_chiseled_copper" | "oxidized_copper_grate" | "oxidized_copper_bulb" => {
+            "oxidized_cut_copper"
+        }
+        "waxed_chiseled_copper" | "waxed_copper_grate" | "waxed_copper_bulb" => "waxed_cut_copper",
+        "waxed_exposed_chiseled_copper"
+        | "waxed_exposed_copper_grate"
+        | "waxed_exposed_copper_bulb" => "waxed_exposed_cut_copper",
+        "waxed_weathered_chiseled_copper"
+        | "waxed_weathered_copper_grate"
+        | "waxed_weathered_copper_bulb" => "waxed_weathered_cut_copper",
+        "waxed_oxidized_chiseled_copper"
+        | "waxed_oxidized_copper_grate"
+        | "waxed_oxidized_copper_bulb" => "waxed_oxidized_cut_copper",
+        // Wooden ones, which open by hand as copper does.
+        "copper_door"
+        | "waxed_copper_door"
+        | "exposed_copper_door"
+        | "waxed_exposed_copper_door" => "jungle_door",
+        "weathered_copper_door"
+        | "waxed_weathered_copper_door"
+        | "oxidized_copper_door"
+        | "waxed_oxidized_copper_door" => "warped_door",
+        "copper_trapdoor"
+        | "waxed_copper_trapdoor"
+        | "exposed_copper_trapdoor"
+        | "waxed_exposed_copper_trapdoor" => "jungle_trapdoor",
+        "weathered_copper_trapdoor"
+        | "waxed_weathered_copper_trapdoor"
+        | "oxidized_copper_trapdoor"
+        | "waxed_oxidized_copper_trapdoor" => "warped_trapdoor",
+        // A post, half a block taller.
+        "heavy_core" => "cobbled_deepslate_wall",
+        _ => return block_before_1_21_4(name),
+    })
+}
+
+/// Every state of a stand-in, by the end of its name; those of no such name have none.
+const STAND_IN_STATES: [(&str, &[&str]); 17] = [
+    ("_stairs", &["facing", "half", "shape", "waterlogged"]),
+    ("_slab", &["type", "waterlogged"]),
+    (
+        "_wall",
+        &["east", "north", "south", "up", "waterlogged", "west"],
+    ),
+    ("_fence", &["east", "north", "south", "waterlogged", "west"]),
+    ("_fence_gate", &["facing", "in_wall", "open", "powered"]),
+    ("_door", &["facing", "half", "hinge", "open", "powered"]),
+    (
+        "_trapdoor",
+        &["facing", "half", "open", "powered", "waterlogged"],
+    ),
+    ("_button", &["face", "facing", "powered"]),
+    ("_pressure_plate", &["powered"]),
+    ("_log", &["axis"]),
+    ("_wood", &["axis"]),
+    ("_pillar", &["axis"]),
+    ("_leaves", &["distance", "persistent", "waterlogged"]),
+    ("dark_oak_sapling", &["stage"]),
+    ("potted_dark_oak_sapling", &[]),
+    ("hanging_roots", &["waterlogged"]),
+    (
+        "sculk_vein",
+        &[
+            "down",
+            "east",
+            "north",
+            "south",
+            "up",
+            "waterlogged",
+            "west",
+        ],
+    ),
+];
+
+/// A block's bare name and states as `version` saves them; a stand-in keeps those it has too.
+pub fn saved_block(
+    name: &str,
+    states: Option<Value>,
+    version: JavaVersion,
+) -> (&str, Option<Value>) {
+    let saved = block_name_for(name, version);
+    if saved == name {
+        return (name, states);
     }
+    let shape = STAND_IN_STATES
+        .iter()
+        .filter(|(end, _)| saved.ends_with(end))
+        .max_by_key(|(end, _)| end.len());
+    let has = shape.map_or(&[][..], |(_, has)| has);
+    let kept = states.and_then(|states| match states {
+        Value::Compound(mut states) => {
+            states.retain(|state, _| has.contains(&state.as_str()));
+            (!states.is_empty()).then_some(Value::Compound(states))
+        }
+        _ => None,
+    });
+    (saved, kept)
+}
+
+/// How many of these kinds of block `version` lacks; a rename is no lack.
+pub fn kinds_replaced<'a>(names: impl Iterator<Item = &'a str>, version: JavaVersion) -> usize {
+    let lacking = names.filter(|&name| ![name, "grass"].contains(&block_name_for(name, version)));
+    lacking.collect::<std::collections::HashSet<_>>().len()
 }
 
 /// A block's bare name as `version` saves it.
@@ -144,10 +282,12 @@ pub fn block_name_for(name: &str, version: JavaVersion) -> &str {
     }
 }
 
-/// A block's bare name as the target saves it.
-#[inline]
-pub fn block_name(name: &str) -> &str {
-    block_name_for(name, target())
+/// The Java version a world is written for; the other formats have no older one.
+pub fn of_world(format: WorldFormat, args: &Args) -> JavaVersion {
+    match format {
+        WorldFormat::JavaAnvil => args.mc_version,
+        _ => JavaVersion::default(),
+    }
 }
 
 /// The 1.21.1 id of an attribute 1.21.2 renamed, both without `minecraft:`.
@@ -663,6 +803,185 @@ mod tests {
             }
         }
         assert_eq!(stand_ins, 3);
+    }
+
+    // Every name a drawing may use, with every state any block has.
+    #[test]
+    fn whatever_a_drawing_names_an_older_game_gets_a_block_and_states_it_has() {
+        use crate::structures::schematic::{drawing_block_listed, falls};
+        let (old, new) = (fixture_1_20_1(), fixture());
+        let states = |game: &serde_json::Value, name: &str| {
+            let states = game["blocks"].get(name)?.as_object().unwrap();
+            let values = |v: &serde_json::Value| -> Vec<String> {
+                let all = v.as_array().unwrap().iter();
+                all.map(|v| v.as_str().unwrap().to_string()).collect()
+            };
+            Some(states.iter().map(|(k, v)| (k.clone(), values(v))).collect())
+        };
+        let states =
+            |game, name: &str| -> Option<HashMap<String, Vec<String>>> { states(game, name) };
+        let all_states = new["blocks"].as_object().unwrap().values();
+        let all_states = all_states.flat_map(|b| b.as_object().unwrap().keys().cloned());
+        let every = Value::Compound(all_states.map(|k| (k, Value::Byte(0))).collect());
+        let names = include_str!("../assets/minecraft/blocks_1_21_4.txt").lines();
+        let mut stand_ins = [0; 2];
+        for name in names.filter(|name| drawing_block_listed(name).is_ok()) {
+            // A block 1.21.1 lacks has the states of the older one of its shape.
+            let like = name
+                .replace("pale_oak", "oak")
+                .replace("resin_brick", "brick");
+            let own = states(&new, name).or_else(|| states(&new, &like));
+            for (i, (version, game)) in [(JavaVersion::V1_20_1, &old), (JavaVersion::V1_21_1, &new)]
+                .into_iter()
+                .enumerate()
+            {
+                let (saved, kept) = saved_block(name, Some(every.clone()), version);
+                let has = states(game, saved);
+                let has =
+                    has.unwrap_or_else(|| panic!("{name}: {} has no {saved}", version.name()));
+                if let Some(own) = &own {
+                    for (state, values) in own.iter().filter(|(state, _)| *state != "powered") {
+                        let valid = has
+                            .get(state)
+                            .map(|has| values.iter().all(|v| has.contains(v)));
+                        assert!(valid.unwrap_or(saved != name), "{name} {state} as {saved}");
+                    }
+                }
+                if saved == name {
+                    continue;
+                }
+                stand_ins[i] += 1;
+                let kept = match kept {
+                    Some(Value::Compound(kept)) => kept.into_keys().collect(),
+                    _ => std::collections::HashSet::new(),
+                };
+                assert_eq!(kept, has.into_keys().collect(), "{name} as {saved}");
+                // Renamed, or inert without a catalyst.
+                let known = ["grass", "sculk_vein"].contains(&saved);
+                assert!(known || drawing_block_listed(saved).is_ok(), "{saved} acts");
+                assert!(!falls(saved), "{saved}");
+                assert!(!saved.starts_with("iron_"), "{name} opens by hand");
+                for shape in [
+                    "_stairs",
+                    "_slab",
+                    "_wall",
+                    "_fence",
+                    "_fence_gate",
+                    "_door",
+                    "_trapdoor",
+                    "_button",
+                    "_pressure_plate",
+                    "_leaves",
+                    "_sapling",
+                    "_carpet",
+                ] {
+                    let same = name.ends_with(shape) == saved.ends_with(shape);
+                    assert!(same || name == "heavy_core", "{name} as {saved}");
+                }
+            }
+        }
+        assert_eq!(stand_ins, [85, 30]);
+    }
+
+    #[test]
+    fn a_renamed_block_does_not_count_as_replaced() {
+        let count = |names: &[&str], version| kinds_replaced(names.iter().copied(), version);
+        let names = [
+            "short_grass",
+            "stone",
+            "tuff_wall",
+            "tuff_wall",
+            "resin_clump",
+        ];
+        assert_eq!(count(&names[..2], JavaVersion::V1_20_1), 0);
+        assert_eq!(count(&names, JavaVersion::V1_20_1), 2);
+        assert_eq!(count(&names, JavaVersion::V1_21_1), 1);
+        assert_eq!(count(&names, JavaVersion::V1_21_4), 0);
+    }
+
+    #[test]
+    fn no_other_world_gets_a_stand_in() {
+        use clap::Parser;
+        let mut args = Args::parse_from(["arnis", "--bbox=1,2,3,4"]);
+        assert_eq!(
+            of_world(WorldFormat::JavaAnvil, &args),
+            JavaVersion::V1_21_4
+        );
+        args.mc_version = JavaVersion::V1_20_1;
+        assert_eq!(
+            of_world(WorldFormat::JavaAnvil, &args),
+            JavaVersion::V1_20_1
+        );
+        for format in [
+            WorldFormat::BedrockMcWorld,
+            WorldFormat::LuantiWorld,
+            WorldFormat::HytaleWorld,
+        ] {
+            assert_eq!(of_world(format, &args), JavaVersion::V1_21_4);
+        }
+        let states = || Some(compound(&[("waterlogged", Value::String("true".into()))]));
+        for name in include_str!("../assets/minecraft/blocks_1_21_4.txt").lines() {
+            let saved = saved_block(name, states(), JavaVersion::V1_21_4);
+            assert_eq!(saved, (name, states()));
+        }
+    }
+
+    /// Check a local delivery before publishing it: what an older game gets of every drawing.
+    #[test]
+    #[ignore = "set ARNIS_TEST_DELIVERY to a folder with building_entries.json and files/"]
+    fn check_older_java_delivery() {
+        let root = std::path::PathBuf::from(std::env::var_os("ARNIS_TEST_DELIVERY").unwrap());
+        let raw = std::fs::read(root.join("building_entries.json")).unwrap();
+        let list: serde_json::Value = serde_json::from_slice(&raw).unwrap();
+        let games = [
+            (JavaVersion::V1_20_1, fixture_1_20_1()),
+            (JavaVersion::V1_21_1, fixture()),
+        ];
+        let (mut read, mut replaced) = (0, [0; 2]);
+        let mut wrong = std::collections::BTreeSet::new();
+        for entry in list["entries"].as_array().unwrap() {
+            let d = &entry["drawing"];
+            let Some(hash) = d["sha256"].as_str() else {
+                continue;
+            };
+            let bytes = std::fs::read(root.join("files").join(format!("{hash}.schem"))).unwrap();
+            let ground = d["origin"][1].as_i64().unwrap() as i32;
+            let (drawing, _, _) =
+                crate::structures::schematic::load_drawing(&bytes, 32 << 20, true, ground)
+                    .unwrap_or_else(|e| panic!("{hash}: {e}"));
+            read += 1;
+            for (i, (version, game)) in games.iter().enumerate() {
+                let names = drawing.palette.iter().map(|item| item.block.name());
+                replaced[i] += usize::from(kinds_replaced(names, *version) > 0);
+                for item in &drawing.palette {
+                    let name = item.block.name();
+                    let states = item.properties.as_deref().cloned();
+                    let (saved, states) = saved_block(name, states, *version);
+                    let has = &game["blocks"][saved];
+                    if !has.is_object() {
+                        wrong.insert(format!("{}: {saved}", version.name()));
+                    }
+                    // A table block goes into every world as the drawing has it.
+                    let Some(Value::Compound(states)) =
+                        states.filter(|_| saved != name || item.block.beyond_table())
+                    else {
+                        continue;
+                    };
+                    for (k, v) in states {
+                        let Value::String(v) = v else {
+                            panic!("{k} is no text")
+                        };
+                        let has = has[&k].as_array();
+                        if !has.is_some_and(|all| all.contains(&v.as_str().into())) {
+                            wrong.insert(format!("{}: {saved}[{k}={v}]", version.name()));
+                        }
+                    }
+                }
+            }
+        }
+        let [oldest, older] = replaced;
+        println!("{read} drawings; with stand-ins for 1.20.1 {oldest}, for 1.21.1 {older}");
+        assert!(wrong.is_empty(), "{wrong:#?}");
     }
 
     fn fixture_1_20_1() -> serde_json::Value {

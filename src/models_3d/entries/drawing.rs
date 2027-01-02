@@ -686,8 +686,8 @@ fn lay_relief(
     on: &Replaced,
 ) -> Result<(), String> {
     let args = world.args;
-    // Relief files have their own palette reader. Only modern Java takes
-    // unrestricted names there.
+    // Relief files have their own palette reader. Only Java takes unrestricted
+    // names there.
     let named = landmarks::drawing_palette(args) == DrawingPalette::Java;
     // Where the job placed the entry's drawing, no piece lays its relief.
     if job.get(&format!("entry/{}", entry.id)) == Some(true) {

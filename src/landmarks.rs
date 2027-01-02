@@ -2501,7 +2501,7 @@ pub(crate) struct ReadyDrawing {
 }
 
 pub(crate) fn drawing_palette(args: &Args) -> DrawingPalette {
-    if args.java() && args.mc_version == crate::java_version::JavaVersion::default() {
+    if args.java() {
         DrawingPalette::Java
     } else if args.bedrock {
         DrawingPalette::Bedrock
@@ -3622,10 +3622,19 @@ fn place_beside(
             Source::Drawing { credits, .. } => credits,
             _ => "",
         };
+        let kinds = palette.iter().map(|b| b.block.name());
+        let game = crate::java_version::target();
+        let replaced = match crate::java_version::kinds_replaced(kinds, game) {
+            0 => String::new(),
+            n => format!(
+                ", {n} kind{} replaced for Minecraft {}",
+                if n == 1 { "" } else { "s" },
+                game.name()
+            ),
+        };
         println!(
-            "  Placed {} ({} blocks){credits}",
+            "  Placed {} ({placed} blocks{replaced}){credits}",
             landmark.name.bright_white().bold(),
-            placed
         );
     }
 }
@@ -6932,8 +6941,8 @@ mod tests {
         assert!(!crate::block_definitions::Block::is_drawn("chorus_plant"));
     }
 
-    // A block of the game the table lacks goes into a Java world for the newest version under
-    // its own name and state; no other world takes the drawing.
+    // A block of the game the table lacks goes into a Java world under its own name and state;
+    // no other format takes the drawing.
     #[test]
     fn a_block_beyond_the_table_goes_into_a_java_world_by_its_name() {
         let cells = [
@@ -6973,11 +6982,14 @@ mod tests {
             Some(kelp)
         );
 
-        let mut older = world_turned(CHELSEA_BBOX, 61.0);
-        older.mc_version = crate::java_version::JavaVersion::V1_21_1;
-        let mut bedrock = world_turned(CHELSEA_BBOX, 61.0);
-        bedrock.bedrock = true;
-        for args in [older, bedrock] {
+        let others: [fn(&mut Args); 3] = [
+            |args| args.bedrock = true,
+            |args| args.luanti = true,
+            |args| args.hytale = true,
+        ];
+        for change in others {
+            let mut args = world_turned(CHELSEA_BBOX, 61.0);
+            change(&mut args);
             let left = judged(&d, &args, llbbox);
             assert_eq!(left.err().as_deref(), Some(BEYOND_TABLE));
         }
