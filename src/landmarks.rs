@@ -3623,12 +3623,13 @@ fn place_beside(
             _ => "",
         };
         let kinds = palette.iter().map(|b| b.block.name());
-        let replaced = match crate::java_version::kinds_replaced(kinds) {
+        let game = crate::java_version::target();
+        let replaced = match crate::java_version::kinds_replaced(kinds, game) {
             0 => String::new(),
             n => format!(
                 ", {n} kind{} replaced for Minecraft {}",
                 if n == 1 { "" } else { "s" },
-                args.mc_version.name()
+                game.name()
             ),
         };
         println!(

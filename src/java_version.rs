@@ -153,16 +153,13 @@ pub fn block_before_1_20_3(name: &str) -> Option<&'static str> {
     Some(match name {
         // Renamed in 1.20.3.
         "short_grass" => "grass",
-        // Each kind of tuff in one stone, so that edges match.
         "polished_tuff" => "tuff",
-        "polished_tuff_slab" => "polished_deepslate_slab",
-        "polished_tuff_stairs" => "polished_deepslate_stairs",
-        "polished_tuff_wall" => "polished_deepslate_wall",
         "tuff_bricks" => "stone_bricks",
         "chiseled_tuff" | "chiseled_tuff_bricks" => "chiseled_stone_bricks",
-        "tuff_slab" | "tuff_brick_slab" => "stone_brick_slab",
-        "tuff_stairs" | "tuff_brick_stairs" => "stone_brick_stairs",
-        "tuff_wall" | "tuff_brick_wall" => "stone_brick_wall",
+        // No tuff has these shapes yet; stone brick is the nearest grey that has all three.
+        "tuff_slab" | "polished_tuff_slab" | "tuff_brick_slab" => "stone_brick_slab",
+        "tuff_stairs" | "polished_tuff_stairs" | "tuff_brick_stairs" => "stone_brick_stairs",
+        "tuff_wall" | "polished_tuff_wall" | "tuff_brick_wall" => "stone_brick_wall",
         // There is no grate yet, and a bulb is drawn unlit.
         "chiseled_copper" | "copper_grate" | "copper_bulb" => "cut_copper",
         "exposed_chiseled_copper" | "exposed_copper_grate" | "exposed_copper_bulb" => {
@@ -270,9 +267,9 @@ pub fn saved_block(
     (saved, kept)
 }
 
-/// How many of these kinds of block the target lacks.
-pub fn kinds_replaced<'a>(names: impl Iterator<Item = &'a str>) -> usize {
-    let lacking = names.filter(|name| block_name(name) != *name);
+/// How many of these kinds of block `version` lacks; a rename is no lack.
+pub fn kinds_replaced<'a>(names: impl Iterator<Item = &'a str>, version: JavaVersion) -> usize {
+    let lacking = names.filter(|&name| ![name, "grass"].contains(&block_name_for(name, version)));
     lacking.collect::<std::collections::HashSet<_>>().len()
 }
 
@@ -291,12 +288,6 @@ pub fn of_world(format: WorldFormat, args: &Args) -> JavaVersion {
         WorldFormat::JavaAnvil => args.mc_version,
         _ => JavaVersion::default(),
     }
-}
-
-/// A block's bare name as the target saves it.
-#[inline]
-pub fn block_name(name: &str) -> &str {
-    block_name_for(name, target())
 }
 
 /// The 1.21.1 id of an attribute 1.21.2 renamed, both without `minecraft:`.
@@ -893,6 +884,22 @@ mod tests {
     }
 
     #[test]
+    fn a_renamed_block_does_not_count_as_replaced() {
+        let count = |names: &[&str], version| kinds_replaced(names.iter().copied(), version);
+        let names = [
+            "short_grass",
+            "stone",
+            "tuff_wall",
+            "tuff_wall",
+            "resin_clump",
+        ];
+        assert_eq!(count(&names[..2], JavaVersion::V1_20_1), 0);
+        assert_eq!(count(&names, JavaVersion::V1_20_1), 2);
+        assert_eq!(count(&names, JavaVersion::V1_21_1), 1);
+        assert_eq!(count(&names, JavaVersion::V1_21_4), 0);
+    }
+
+    #[test]
     fn no_other_world_gets_a_stand_in() {
         use clap::Parser;
         let mut args = Args::parse_from(["arnis", "--bbox=1,2,3,4"]);
@@ -944,12 +951,12 @@ mod tests {
                     .unwrap_or_else(|e| panic!("{hash}: {e}"));
             read += 1;
             for (i, (version, game)) in games.iter().enumerate() {
-                let mut lacking = false;
+                let names = drawing.palette.iter().map(|item| item.block.name());
+                replaced[i] += usize::from(kinds_replaced(names, *version) > 0);
                 for item in &drawing.palette {
                     let name = item.block.name();
                     let states = item.properties.as_deref().cloned();
                     let (saved, states) = saved_block(name, states, *version);
-                    lacking |= saved != name;
                     let has = &game["blocks"][saved];
                     if !has.is_object() {
                         wrong.insert(format!("{}: {saved}", version.name()));
@@ -970,7 +977,6 @@ mod tests {
                         }
                     }
                 }
-                replaced[i] += usize::from(lacking);
             }
         }
         let [oldest, older] = replaced;
