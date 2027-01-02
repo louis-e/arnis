@@ -1637,7 +1637,7 @@ function initSettings() {
       refreshWorldRulesRows();
     });
   });
-  document.querySelectorAll('#world-type-group, #mob-spawning-group, #signage-group, #christmas-group, .segmented-control[id^="meld-"]').forEach((group) => {
+  document.querySelectorAll('#world-type-group, #mob-spawning-group, #signage-group, #christmas-group, #luanti-game-group, .segmented-control[id^="meld-"]').forEach((group) => {
     group.querySelectorAll(".segment").forEach((btn) => {
       btn.addEventListener("click", () => {
         group.querySelectorAll(".segment").forEach((b) => b.classList.remove("active"));
@@ -2231,7 +2231,7 @@ function initSettings() {
 let selectedWorldFormat = 'java'; // Default to Java
 
 const VALID_FORMATS = ['java', 'bedrock', 'luanti', 'hytale'];
-// Experimental: each shows its button and save path once enabled under Advanced.
+// Experimental: each shows its button and settings once enabled under Advanced.
 const EXPERIMENTAL_FORMATS = ['luanti', 'hytale'];
 
 // Sets a toggle another one depends on. Dispatches, so the settings store persists the
@@ -2300,6 +2300,7 @@ function initDisastersCoupling() {
 
 function initWorldFormatToggle() {
   EXPERIMENTAL_FORMATS.forEach(initExperimentalFormatToggle);
+  document.getElementById('luanti-game-group')?.addEventListener('click', refreshExperimentalFormatAvailability);
 
   const savedFormat = localStorage.getItem('arnis-world-format');
   if (savedFormat && VALID_FORMATS.includes(savedFormat)) {
@@ -2331,11 +2332,13 @@ function initExperimentalFormatToggle(format) {
   const btn = document.getElementById(`format-${format}`);
   if (!toggle || !btn) return;
 
-  const pathRow = document.getElementById(`${format}-save-path-row`);
+  const rows = ['game', 'save-path']
+    .map((name) => document.getElementById(`${format}-${name}-row`))
+    .filter(Boolean);
   const apply = (enabled) => {
     btn.style.display = enabled ? '' : 'none';
-    // A save path for a format nobody can pick is only noise.
-    if (pathRow) pathRow.style.display = enabled ? '' : 'none';
+    // Settings of a format nobody can pick are only noise.
+    rows.forEach((row) => { row.style.display = enabled ? '' : 'none'; });
     refreshFormatButtonEdges();
   };
 
@@ -2353,6 +2356,10 @@ function initExperimentalFormatToggle(format) {
   });
 }
 
+function luantiGameButton() {
+  return document.querySelector('#luanti-game-group .segment.active');
+}
+
 function setWorldFormat(format) {
   if (!VALID_FORMATS.includes(format) || liveActive()) return;
   if (EXPERIMENTAL_FORMATS.includes(format) && (!isFormatEnabled(format) || isOneWorldToggleOn())) return;
@@ -2366,7 +2373,7 @@ function setWorldFormat(format) {
 
 function getEffectiveWorldFormat() {
   if (selectedWorldFormat === 'luanti') {
-    return 'luanti_mineclonia';
+    return `luanti_${luantiGameButton()?.dataset.luantiGame || 'mineclonia'}`;
   }
   return selectedWorldFormat;
 }
@@ -4036,7 +4043,9 @@ function refreshExperimentalFormatAvailability() {
     const btn = document.getElementById(`format-${format}`);
     if (btn) {
       btn.disabled = on;
-      btn.title = on ? 'Not available in One World mode' : '';
+      // Luanti lists a world only under the game it was made for, so its button names the game.
+      const game = format === 'luanti' ? luantiGameButton()?.textContent || '' : '';
+      btn.title = on ? 'Not available in One World mode' : game;
     }
     setSettingsRowAvailable(`enable-${format}-toggle`, !on, 'reason_not_one_world');
     if (on && selectedWorldFormat === format) setWorldFormat('java');

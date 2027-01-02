@@ -55,6 +55,7 @@ mod map_preview;
 mod map_renderer;
 mod map_transformation;
 mod mapillary;
+mod minetest_game_map;
 mod mode_filter;
 mod models_3d;
 mod net;
@@ -1342,11 +1343,7 @@ fn run_generation_cli(mut args: Args, asked_mob_spawning: args::MobSpawning) {
     });
 
     // Build generation options
-    let luanti_game = if args.luanti {
-        Some(luanti_block_map::LuantiGame::Mineclonia)
-    } else {
-        None
-    };
+    let luanti_game = args.luanti.then_some(args.luanti_game);
 
     // Probe mode stops here: it exists to answer "is this area covered?" before
     // anyone waits on a full generation.

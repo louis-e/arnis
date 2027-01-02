@@ -1283,9 +1283,9 @@
                     <svg class="icon setting-icon" aria-hidden="true"><use href="#i-flask"></use></svg>
                     <span class="setting-text">
                       <span class="setting-heading">
-                        <span data-localize="enable_luanti">Luanti</span><span class="tooltip-icon" data-tooltip-key="enable_luanti_tip" data-tooltip="Adds Luanti to the world formats beside Java and Bedrock. Worlds are made for the Mineclonia game and saved to the Luanti Save Path under Application. No One World or extended build height.">?</span>
+                        <span data-localize="enable_luanti">Luanti</span><span class="tooltip-icon" data-tooltip-key="enable_luanti_tip" data-tooltip="Adds Luanti to the world formats beside Java and Bedrock. Worlds are made for Mineclonia or Minetest Game and saved to the Luanti Save Path under Application. No One World or extended build height.">?</span>
                       </span>
-                      <span class="setting-desc" data-localize="enable_luanti_desc">Adds Luanti (Mineclonia) as an output format. Experimental.</span>
+                      <span class="setting-desc" data-localize="enable_luanti_desc">Adds Luanti as an output format. Experimental.</span>
                     </span>
                   </label>
                   <div class="settings-control">
@@ -1305,6 +1305,25 @@
                   </label>
                   <div class="settings-control">
                     <input type="checkbox" class="switch" id="enable-hytale-toggle" name="enable-hytale-toggle">
+                  </div>
+                </div>
+
+                <!-- Only shown while Luanti is enabled -->
+                <div class="settings-row setting-tile is-wide" id="luanti-game-row">
+                  <label class="setting-label">
+                    <svg class="icon setting-icon" aria-hidden="true"><use href="#i-blocks"></use></svg>
+                    <span class="setting-text">
+                      <span class="setting-heading">
+                        <span data-localize="luanti_game">Luanti Game</span><span class="tooltip-icon" data-tooltip-key="luanti_game_tip" data-tooltip="Mineclonia is close to Minecraft and has most of its blocks. Minetest Game is simpler: a block it lacks becomes its closest match, and carpets, banners and levers are left out. Install the game in Luanti before opening the world.">?</span>
+                      </span>
+                      <span class="setting-desc" data-localize="luanti_game_desc">The game new Luanti worlds are made for.</span>
+                    </span>
+                  </label>
+                  <div class="settings-control">
+                    <div class="segmented-control" id="luanti-game-group">
+                      <button type="button" class="segment active" data-default data-luanti-game="mineclonia">Mineclonia</button>
+                      <button type="button" class="segment" data-luanti-game="minetest">Minetest Game</button>
+                    </div>
                   </div>
                 </div>
 

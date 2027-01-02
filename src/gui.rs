@@ -3289,11 +3289,7 @@ fn gui_start_generation(
 
             // Determine world format from UI selection first (needed for session lock decision)
 
-            let luanti_game = if world_format.starts_with("luanti") {
-                Some(crate::luanti_block_map::LuantiGame::Mineclonia)
-            } else {
-                None
-            };
+            let luanti_game = crate::luanti_block_map::LuantiGame::from_world_format(&world_format);
 
             let world_format = if world_format == "bedrock" {
                 WorldFormat::BedrockMcWorld
@@ -3394,6 +3390,7 @@ fn gui_start_generation(
                 path: Some(world_path.clone()),
                 bedrock: world_format == WorldFormat::BedrockMcWorld,
                 luanti: world_format == WorldFormat::LuantiWorld,
+                luanti_game: luanti_game.unwrap_or_default(),
                 hytale: world_format == WorldFormat::HytaleWorld,
                 downloader: "requests".to_string(),
                 scale: world_scale,

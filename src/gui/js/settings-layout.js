@@ -192,6 +192,8 @@ const SEARCH_WORDS = {
   'voxy-lod-toggle': 'render distance far view',
   'dh-lod-toggle': 'render distance far view',
   'disable-height-limit-toggle': 'tall mountains y limit',
+  'enable-luanti-toggle': 'minetest game world format',
+  'enable-hytale-toggle': 'game world format',
   'scale-value-slider': 'size smaller bigger',
   'language-select': 'sprache langue idioma translation',
   'clear-cache-button': 'disk space storage delete',
@@ -246,7 +248,8 @@ function initSearch() {
     });
     let any = false;
     content.querySelectorAll('.settings-section').forEach((section) => {
-      const hit = !!section.querySelector('.settings-row:not(.search-miss)');
+      // A row hidden with its format matches too, but shows nothing.
+      const hit = [...section.querySelectorAll('.settings-row:not(.search-miss)')].some((row) => row.style.display !== 'none');
       section.classList.toggle('search-miss', searching && !hit);
       if (hit && !(advancedOff && section.classList.contains('meld-only'))) any = true;
     });

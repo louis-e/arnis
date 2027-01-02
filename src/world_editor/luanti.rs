@@ -2,8 +2,9 @@ use crate::block_definitions::AIR;
 use crate::coordinate_system::cartesian::XZBBox;
 use crate::coordinate_system::geographic::LLBBox;
 use crate::luanti_block_map::{to_luanti_node, LuantiGame};
+use crate::minetest_game_map::half_door;
 use crate::progress::emit_gui_progress_update;
-use crate::world_editor::common::{min_y, WorldToModify};
+use crate::world_editor::common::{min_y, SectionToModify, WorldToModify};
 use colored::Colorize;
 use fastnbt::Value;
 use rayon::prelude::*;
@@ -38,7 +39,8 @@ fn serialize_mapblock(
     block_x: i32,
     block_y: i32,
     block_z: i32,
-    section: &crate::world_editor::common::SectionToModify,
+    section: &SectionToModify,
+    section_above: Option<&SectionToModify>,
     game: LuantiGame,
 ) -> std::io::Result<(i64, Vec<u8>)> {
     // Build name-ID mapping: collect unique node names in this mapblock
@@ -56,6 +58,15 @@ fn serialize_mapblock(
     let mut param1 = vec![0u8; NODES_PER_BLOCK];
     let mut param2 = vec![0u8; NODES_PER_BLOCK];
 
+    let node_at = |section: &SectionToModify, x, y, z| {
+        let props = section.properties.get(&SectionToModify::index(x, y, z));
+        to_luanti_node(
+            section.get_block(x, y, z).unwrap_or(AIR),
+            game,
+            props.map(|v| v as &Value),
+        )
+    };
+
     // SectionToModify uses (u8,u8,u8) get_block returning Option<Block>
     // Luanti serialization order is ZYX (z varies slowest)
     // Luanti Z+ = North, but internal data has Z+ = South (Minecraft convention).
@@ -66,11 +77,16 @@ fn serialize_mapblock(
                 let serial_idx = (sz as usize) * 256 + (y as usize) * 16 + (x as usize); // ZYX
                 let internal_z = 15 - sz;
 
-                let block = section.get_block(x, y, internal_z).unwrap_or(AIR);
-                let props_idx =
-                    crate::world_editor::common::SectionToModify::index(x, y, internal_z);
-                let props = section.properties.get(&props_idx).map(|v| v as &Value);
-                let node = to_luanti_node(block, game, props);
+                let mut node = node_at(section, x, y, internal_z);
+                if let Some(half) = half_door(node) {
+                    let above = match y {
+                        15 => section_above.map(|s| node_at(s, x, 0, internal_z)),
+                        _ => Some(node_at(section, x, y + 1, internal_z)),
+                    };
+                    if above.is_none_or(|above| above.name != "doors:hidden") {
+                        node = half;
+                    }
+                }
 
                 let local_id = if let Some(&id) = name_to_local_id.get(node.name) {
                     id
@@ -388,44 +404,46 @@ fn write_env_meta(
     Ok(())
 }
 
-fn write_worldmod(
-    world_dir: &Path,
-    spawn_x: i32,
-    spawn_y: i32,
-    spawn_z: i32,
-    game: LuantiGame,
-) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    let mod_dir = world_dir.join("worldmods").join("arnis_mapgen");
-    fs::create_dir_all(&mod_dir)?;
+/// Players and furniture in a Minetest Game world; `SPAWN` is set above it in the script.
+const MINETEST_GAME_PLAYERS_AND_FURNITURE: &str = r#"-- New players start here. Later they are where they left, or at their bed.
+minetest.register_on_newplayer(function(player)
+    player:set_pos(SPAWN)
+    local name = player:get_player_name()
+    local privs = minetest.get_player_privs(name)
+    privs.fast = true
+    privs.fly = true
+    minetest.set_player_privs(name, privs)
+end)
 
-    // Write mod.conf (optional_depends on mcl_spawn so we load after Mineclonia's spawn)
-    let mut mc = fs::File::create(mod_dir.join("mod.conf"))?;
-    writeln!(mc, "name = arnis_mapgen")?;
-    writeln!(
-        mc,
-        "description = Arnis world configuration (singlenode mapgen + spawn)"
-    )?;
-    writeln!(mc, "optional_depends = mcl_spawn")?;
+minetest.register_on_respawnplayer(function(player)
+    if minetest.get_modpath("beds") and beds.spawn[player:get_player_name()]
+            and minetest.settings:get_bool("enable_bed_respawn", true) then
+        return false
+    end
+    player:set_pos(SPAWN)
+    return true
+end)
 
-    if game == LuantiGame::Mineclonia {
-        // Write mcl_levelgen.conf to inhibit Mineclonia's custom mapgen
-        let mut lc = fs::File::create(mod_dir.join("mcl_levelgen.conf"))?;
-        writeln!(lc, "disable_mcl_levelgen = true")?;
-    }
+-- These get their inventory and form from on_construct, which has not run for a node
+-- that came with the map.
+minetest.register_lbm({
+    label = "Set up furniture",
+    name = "arnis_mapgen:furniture",
+    nodenames = {
+        "default:bookshelf", "default:chest", "default:furnace", "default:sign_wall_wood",
+    },
+    run_at_every_load = true,
+    action = function(pos, node)
+        local set_up = minetest.registered_nodes[node.name].on_construct
+        if set_up and next(minetest.get_meta(pos):to_table().fields) == nil then
+            set_up(pos)
+        end
+    end,
+})
+"#;
 
-    let mut f = fs::File::create(mod_dir.join("init.lua"))?;
-    writeln!(f, "-- Arnis world configuration")?;
-    writeln!(
-        f,
-        "minetest.set_mapgen_setting(\"mg_name\", \"singlenode\", true)"
-    )?;
-    writeln!(f)?;
-    writeln!(
-        f,
-        "local SPAWN = {{x={}, y={}, z={}}}",
-        spawn_x, spawn_y, spawn_z
-    )?;
-    writeln!(f)?;
+/// Sends players to `SPAWN` on every join and respawn.
+fn write_mineclonia_spawn(f: &mut fs::File) -> std::io::Result<()> {
     writeln!(f, "-- Teleport player to our spawn after a short delay")?;
     writeln!(
         f,
@@ -453,6 +471,55 @@ fn write_worldmod(
     writeln!(f, "    return true")?;
     writeln!(f, "end)")?;
     writeln!(f)?;
+    Ok(())
+}
+
+fn write_worldmod(
+    world_dir: &Path,
+    spawn_x: i32,
+    spawn_y: i32,
+    spawn_z: i32,
+    game: LuantiGame,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let mod_dir = world_dir.join("worldmods").join("arnis_mapgen");
+    fs::create_dir_all(&mod_dir)?;
+
+    // Write mod.conf (optional_depends so we load after the mod that places players)
+    let mut mc = fs::File::create(mod_dir.join("mod.conf"))?;
+    writeln!(mc, "name = arnis_mapgen")?;
+    writeln!(
+        mc,
+        "description = Arnis world configuration (singlenode mapgen + spawn)"
+    )?;
+    let spawn_mod = match game {
+        LuantiGame::Mineclonia => "mcl_spawn",
+        LuantiGame::MinetestGame => "beds",
+    };
+    writeln!(mc, "optional_depends = {spawn_mod}")?;
+
+    if game == LuantiGame::Mineclonia {
+        // Write mcl_levelgen.conf to inhibit Mineclonia's custom mapgen
+        let mut lc = fs::File::create(mod_dir.join("mcl_levelgen.conf"))?;
+        writeln!(lc, "disable_mcl_levelgen = true")?;
+    }
+
+    let mut f = fs::File::create(mod_dir.join("init.lua"))?;
+    writeln!(f, "-- Arnis world configuration")?;
+    writeln!(
+        f,
+        "minetest.set_mapgen_setting(\"mg_name\", \"singlenode\", true)"
+    )?;
+    writeln!(f)?;
+    writeln!(
+        f,
+        "local SPAWN = {{x={}, y={}, z={}}}",
+        spawn_x, spawn_y, spawn_z
+    )?;
+    writeln!(f)?;
+    match game {
+        LuantiGame::Mineclonia => write_mineclonia_spawn(&mut f)?,
+        LuantiGame::MinetestGame => writeln!(f, "{MINETEST_GAME_PLAYERS_AND_FURNITURE}")?,
+    }
 
     writeln!(
         f,
@@ -596,7 +663,7 @@ fn write_map_database(
     )?;
 
     // Collect all mapblock positions and sections for parallel serialization
-    let mut block_entries: Vec<(i32, i32, i32, &crate::world_editor::common::SectionToModify)> =
+    let mut block_entries: Vec<(i32, i32, i32, &SectionToModify, Option<&SectionToModify>)> =
         Vec::new();
 
     // Track XZ extents and max Y to generate air mapblocks above
@@ -616,7 +683,8 @@ fn write_map_database(
                 let orig_z = region_z * 32 + chunk_z;
                 let mb_z = -orig_z - 1;
                 let mb_y = section_y as i32;
-                block_entries.push((mb_x, mb_y, mb_z, section));
+                let above = section_y.checked_add(1).and_then(|y| chunk.sections.get(y));
+                block_entries.push((mb_x, mb_y, mb_z, section, above));
                 mb_min_x = mb_min_x.min(mb_x);
                 mb_max_x = mb_max_x.max(mb_x);
                 mb_min_z = mb_min_z.min(mb_z);
@@ -633,7 +701,7 @@ fn write_map_database(
 
     let serialized: Vec<(i64, Vec<u8>)> = block_entries
         .par_iter()
-        .map(|&(bx, by, bz, section)| serialize_mapblock(bx, by, bz, section, game))
+        .map(|&(bx, by, bz, section, above)| serialize_mapblock(bx, by, bz, section, above, game))
         .collect::<std::io::Result<Vec<_>>>()?;
 
     // Air mapblocks above the world so the engine can propagate sunlight down.
@@ -674,6 +742,76 @@ fn write_map_database(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn each_game_gets_its_own_world_files() {
+        let files = |game| {
+            let dir = tempfile::tempdir().unwrap();
+            let mode = crate::args::GameMode::Creative;
+            write_world_mt(dir.path(), game, None, 1, 2, 3, mode).unwrap();
+            write_map_meta(dir.path(), game).unwrap();
+            write_worldmod(dir.path(), 1, 2, 3, game).unwrap();
+            let worldmod = dir.path().join("worldmods/arnis_mapgen");
+            let read = |path: std::path::PathBuf| fs::read_to_string(path).unwrap();
+            (
+                read(dir.path().join("world.mt")) + &read(dir.path().join("map_meta.txt")),
+                read(worldmod.join("mod.conf")) + &read(worldmod.join("init.lua")),
+                worldmod.join("mcl_levelgen.conf").exists(),
+            )
+        };
+        let (world, script, levelgen) = files(LuantiGame::Mineclonia);
+        assert!(world.contains("gameid = mineclonia\n") && world.contains("mcl_singlenode_mapgen"));
+        assert!(script.contains("optional_depends = mcl_spawn\n") && levelgen);
+        assert!(!script.contains("default:"));
+
+        let (world, script, levelgen) = files(LuantiGame::MinetestGame);
+        assert!(world.contains("gameid = minetest\n"));
+        assert!(!world.contains("mcl_") && !script.contains("mcl_") && !levelgen);
+        assert!(script.contains("local SPAWN = {x=1, y=2, z=3}"));
+        for part in ["register_on_newplayer", "register_lbm", "fix_light"] {
+            assert!(script.contains(part), "{part}");
+        }
+    }
+
+    #[test]
+    fn a_door_without_its_upper_half_is_no_door() {
+        use crate::block_definitions::{DARK_OAK_DOOR_LOWER, DARK_OAK_DOOR_UPPER, STONE};
+        let wood = |section: &SectionToModify, above: Option<&SectionToModify>, game| {
+            let (_, blob) = serialize_mapblock(0, 0, 0, section, above, game).unwrap();
+            let data = zstd::decode_all(&blob[1..]).unwrap();
+            let has = |name: &str| data.windows(name.len()).any(|w| w == name.as_bytes());
+            (has("doors:door_wood_a"), has("doors:trapdoor_open"))
+        };
+        let game = LuantiGame::MinetestGame;
+        let mut section = SectionToModify::default();
+        section.set_block(3, 4, 5, DARK_OAK_DOOR_LOWER);
+        section.set_block(3, 5, 5, STONE);
+        assert_eq!(wood(&section, None, game), (false, true));
+        section.set_block(3, 5, 5, DARK_OAK_DOOR_UPPER);
+        assert_eq!(wood(&section, None, game), (true, false));
+
+        // The two halves can lie in two mapblocks.
+        let (mut low, mut high) = (SectionToModify::default(), SectionToModify::default());
+        low.set_block(3, 15, 5, DARK_OAK_DOOR_LOWER);
+        assert_eq!(wood(&low, Some(&high), game), (false, true));
+        high.set_block(3, 0, 5, DARK_OAK_DOOR_UPPER);
+        assert_eq!(wood(&low, Some(&high), game), (true, false));
+        assert_eq!(wood(&low, None, LuantiGame::Mineclonia), (false, false));
+    }
+
+    /// The Lua starts the furniture that needs it, by the names the block map writes.
+    #[test]
+    fn every_node_with_an_inventory_or_form_is_set_up() {
+        use crate::block_definitions as b;
+        for block in [b::CHEST, b::BOOKSHELF, b::FURNACE, b::SIGN] {
+            let name = to_luanti_node(block, LuantiGame::MinetestGame, None).name;
+            let quoted = format!("\"{name}\"");
+            assert!(
+                MINETEST_GAME_PLAYERS_AND_FURNITURE.contains(&quoted),
+                "{name}"
+            );
+        }
+    }
 
     #[test]
     fn test_encode_block_pos_origin() {

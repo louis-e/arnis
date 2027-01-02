@@ -135,6 +135,7 @@ const SETTINGS = [
   { id: 'lowered-streets-toggle', kind: 'checkbox', store: OWN },
 
   { id: 'enable-luanti-toggle', kind: 'checkbox', store: EXTERNAL },
+  { id: 'luanti-game-group', kind: 'segmented', store: OWN, valueAttr: 'data-luanti-game' },
   // Turning Hytale off gives Advanced back, so a reset does it before resetting Advanced.
   { id: 'enable-hytale-toggle', kind: 'checkbox', store: EXTERNAL, resetFirst: true },
 
